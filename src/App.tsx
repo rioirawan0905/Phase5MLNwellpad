@@ -299,6 +299,51 @@ export default function App() {
     });
   };
 
+  const handleBulkCellChange = (
+    changes: { activityId: string; rowType: 'plan' | 'actual'; date: string; value: number | null }[]
+  ) => {
+    if (!isPadEditable || changes.length === 0) return;
+
+    const byActivity = new Map<string, { plan: Record<string, number | null>; actual: Record<string, number | null> }>();
+    for (const c of changes) {
+      let entry = byActivity.get(c.activityId);
+      if (!entry) {
+        entry = { plan: {}, actual: {} };
+        byActivity.set(c.activityId, entry);
+      }
+      entry[c.rowType][c.date] = c.value;
+    }
+
+    setActivitiesByPad((prev) => {
+      const list = prev[activePad.id] || [];
+      const next = list.map((act) => {
+        const patch = byActivity.get(act.id);
+        if (!patch) return act;
+
+        const planDays = Object.keys(patch.plan).length > 0 ? { ...act.planDays } : act.planDays;
+        for (const [d, v] of Object.entries(patch.plan)) {
+          if (v === null) delete planDays[d];
+          else planDays[d] = v;
+        }
+
+        const actualDays = Object.keys(patch.actual).length > 0 ? { ...act.actualDays } : act.actualDays;
+        for (const [d, v] of Object.entries(patch.actual)) {
+          if (v === null) delete actualDays[d];
+          else actualDays[d] = v;
+        }
+
+        return { ...act, planDays, actualDays };
+      });
+      return { ...prev, [activePad.id]: next };
+    });
+
+    setDirtyActivityIds((prev) => {
+      const copy = new Set(prev);
+      byActivity.forEach((_val, actId) => copy.add(actId));
+      return copy;
+    });
+  };
+
   const handleSaveMatrixChanges = async () => {
     if (!isPadEditable || dirtyActivityIds.size === 0) return;
     const modified = activeActivities.filter((a) => dirtyActivityIds.has(a.id));
@@ -780,7 +825,9 @@ export default function App() {
               isSaving={isSaving}
               dirtyCount={dirtyActivityIds.size}
               onCellChange={handleCellChange}
+              onBulkCellChange={handleBulkCellChange}
               onSaveChanges={() => void handleSaveMatrixChanges()}
+              onNotify={notify}
               onAddActivity={handleAddActivity}
               onDeleteActivity={handleDeleteActivity}
               onRequireSignIn={() => void handleSignIn()}
