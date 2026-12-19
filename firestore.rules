@@ -220,7 +220,7 @@ service cloud.firestore {
           && isValidId(activityId)
           && existing().ownerId == request.auth.uid
           && isOwnerOfPad(wellPadId)
-          && isPadOpen(wellPadId);
+          && (isPadOpen(wellPadId) || !existsAfter(/databases/$(database)/documents/wellPads/$(wellPadId)));
       }
     }
   }

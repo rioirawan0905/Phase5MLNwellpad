@@ -9,6 +9,7 @@ import {
   Menu,
   Plus,
   Settings2,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -32,6 +33,7 @@ import { DailyMatrixView } from './components/DailyMatrixView';
 import { AnalyticsView } from './components/AnalyticsView';
 import { ParametersView } from './components/ParametersView';
 import { NewWellPadModal } from './components/NewWellPadModal';
+import { DeleteWellPadModal } from './components/DeleteWellPadModal';
 import type { AppView, ForecastMethod, WbsActivity, WellPad } from './types/wellpad';
 
 const NAV_ITEMS: { id: AppView; label: string; icon: typeof LayoutDashboard }[] = [
@@ -58,6 +60,7 @@ export default function App() {
   const [matrixCategoryFilter, setMatrixCategoryFilter] = useState<string>('all');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [newPadModalOpen, setNewPadModalOpen] = useState(false);
+  const [padToDelete, setPadToDelete] = useState<WellPad | null>(null);
 
   const [loadingPads, setLoadingPads] = useState(false);
   const [loadingActivities, setLoadingActivities] = useState(false);
@@ -437,20 +440,34 @@ export default function App() {
     }
   };
 
-  const handleDeletePad = async () => {
-    if (!user || activePad.isPreview) return;
+  const handleDeletePad = async (targetPad: WellPad = activePad) => {
+    if (!user || targetPad.isPreview) return;
     setIsSaving(true);
     try {
-      await deleteWellPadWithActivities(
-        activePad.id,
-        activeActivities.map((a) => a.id)
-      );
-      const remaining = pads.filter((p) => p.id !== activePad.id);
+      let activityIds: string[];
+      if (activitiesByPad[targetPad.id]) {
+        activityIds = activitiesByPad[targetPad.id].map((a) => a.id);
+      } else {
+        const fetched = await listPadActivities(targetPad.id, user.uid);
+        activityIds = fetched.map((a) => a.id);
+      }
+
+      await deleteWellPadWithActivities(targetPad.id, activityIds);
+      const remaining = pads.filter((p) => p.id !== targetPad.id);
       setPads(remaining);
-      setActivePadId(remaining[0]?.id || previewBundle.pad.id);
-      setDirtyActivityIds(new Set());
-      setActiveView('overview');
-      notify(`Deleted ${activePad.code}.`);
+      setActivitiesByPad((prev) => {
+        const next = { ...prev };
+        delete next[targetPad.id];
+        return next;
+      });
+      if (activePadId === targetPad.id) {
+        const nextCloud = remaining.find((p) => !p.isPreview);
+        setActivePadId(nextCloud?.id || remaining[0]?.id || previewBundle.pad.id);
+        setDirtyActivityIds(new Set());
+        setActiveView('overview');
+      }
+      setPadToDelete(null);
+      notify(`Deleted ${targetPad.code}.`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to delete well pad.', 'error');
     } finally {
@@ -525,28 +542,49 @@ export default function App() {
           {pads.map((pad) => {
             const selected = pad.id === activePad.id;
             return (
-              <button
+              <div
                 key={pad.id}
-                type="button"
-                onClick={() => handleSelectPad(pad.id)}
-                className={`w-full text-left px-3 py-2.5 rounded-lg transition-colors border ${
+                className={`group flex items-center gap-1 rounded-lg transition-colors border ${
                   selected
                     ? 'bg-blue-50/70 border-blue-200 text-slate-900'
                     : 'bg-transparent border-transparent hover:bg-slate-100 text-slate-700'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-xs font-semibold text-slate-900 truncate">
-                    {pad.code}
-                  </span>
-                  <span className="font-mono text-xs tabular-nums text-slate-600">
-                    {(pad.id === activePad.id ? analytics.actualToDatePct : pad.actualProgressPct).toFixed(1)}%
-                  </span>
-                </div>
-                <div className="text-xs text-slate-500 truncate mt-0.5">
-                  {pad.isPreview ? 'Reference Matrix (Preview)' : pad.name}
-                </div>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectPad(pad.id)}
+                  className="flex-1 min-w-0 text-left px-3 py-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-semibold text-slate-900 truncate">
+                      {pad.code}
+                    </span>
+                    <span className="font-mono text-xs tabular-nums text-slate-600 shrink-0">
+                      {(pad.id === activePad.id ? analytics.actualToDatePct : pad.actualProgressPct).toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-500 truncate mt-0.5">
+                    {pad.isPreview ? 'Reference Matrix (Preview)' : pad.name}
+                  </div>
+                </button>
+                {user && !pad.isPreview && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPadToDelete(pad);
+                      setMobileMenuOpen(false);
+                    }}
+                    aria-label={`Delete ${pad.code}`}
+                    title={`Delete ${pad.code}`}
+                    className={`mr-1.5 p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-all shrink-0 ${
+                      selected ? 'opacity-100' : 'opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100'
+                    }`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             );
           })}
         </div>
@@ -759,7 +797,7 @@ export default function App() {
               onSaveParams={handleSavePadParams}
               onReopenPad={handleReopenPad}
               onDuplicatePad={handleDuplicatePad}
-              onDeletePad={handleDeletePad}
+              onDeletePad={async () => setPadToDelete(activePad)}
               onRequireSignIn={() => void handleSignIn()}
             />
           )}
@@ -772,6 +810,15 @@ export default function App() {
         onClose={() => setNewPadModalOpen(false)}
         onCreate={handleCreateWellPad}
         isSubmitting={isSaving}
+      />
+
+      {/* Delete Well Pad Confirmation Modal */}
+      <DeleteWellPadModal
+        pad={padToDelete}
+        progressPct={padToDelete?.id === activePad.id ? analytics.actualToDatePct : padToDelete?.actualProgressPct}
+        isDeleting={isSaving}
+        onCancel={() => setPadToDelete(null)}
+        onConfirm={(pad) => void handleDeletePad(pad)}
       />
 
       {/* Non-intrusive toast notification */}

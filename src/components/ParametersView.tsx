@@ -42,7 +42,6 @@ export function ParametersView({
     status: pad.status,
     notes: pad.notes,
   });
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
 
   useEffect(() => {
@@ -61,7 +60,6 @@ export function ParametersView({
       status: pad.status,
       notes: pad.notes,
     });
-    setConfirmDelete(false);
   }, [pad]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -291,34 +289,15 @@ export function ParametersView({
               Duplicate to Cloud
             </button>
 
-            {!pad.isPreview && !confirmDelete && (
+            {!pad.isPreview && (
               <button
                 type="button"
-                onClick={() => setConfirmDelete(true)}
+                onClick={() => void onDeletePad()}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 Delete Pad
               </button>
-            )}
-
-            {!pad.isPreview && confirmDelete && (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void onDeletePad()}
-                  className="px-3 py-2 text-xs font-medium text-white bg-red-600 rounded-lg hover:bg-red-700"
-                >
-                  Confirm Delete
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(false)}
-                  className="px-2.5 py-2 text-xs font-medium text-slate-600 hover:text-slate-900"
-                >
-                  Cancel
-                </button>
-              </div>
             )}
           </div>
         </section>
