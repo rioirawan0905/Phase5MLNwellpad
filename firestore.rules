@@ -1,0 +1,227 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Primitive Helpers ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwnerOfPad(wellPadId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/wellPads/$(wellPadId))
+        && get(/databases/$(database)/documents/wellPads/$(wellPadId)).data.ownerId == request.auth.uid;
+    }
+
+    function isOwnerOfPadAfter(wellPadId) {
+      return isSignedIn()
+        && existsAfter(/databases/$(database)/documents/wellPads/$(wellPadId))
+        && getAfter(/databases/$(database)/documents/wellPads/$(wellPadId)).data.ownerId == request.auth.uid;
+    }
+
+    function isPadOpen(wellPadId) {
+      return get(/databases/$(database)/documents/wellPads/$(wellPadId)).data.status != 'completed';
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidWellPad(data) {
+      return data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
+        && data.code.matches('^[a-zA-Z0-9_\\-\\. ]+$')
+        && (!('field' in data) || (data.field is string && data.field.size() <= 80))
+        && (!('contractor' in data) || (data.contractor is string && data.contractor.size() <= 80))
+        && (!('rigName' in data) || (data.rigName is string && data.rigName.size() <= 60))
+        && (!('targetDepth' in data) || (data.targetDepth is string && data.targetDepth.size() <= 40))
+        && (!('wellCount' in data) || (data.wellCount is int && data.wellCount >= 1 && data.wellCount <= 50))
+        && (!('budgetUsd' in data) || (data.budgetUsd is number && data.budgetUsd >= 0 && data.budgetUsd <= 500000000))
+        && isIsoDate(data.startDate)
+        && isIsoDate(data.endDate)
+        && isIsoDate(data.reportingDate)
+        && data.forecastMethod in ['rolling14', 'spi', 'linear']
+        && data.status in ['planning', 'active', 'completed', 'on_hold']
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && data.activityCount is int && data.activityCount >= 0 && data.activityCount <= 100
+        && data.actualProgressPct is number && data.actualProgressPct >= 0 && data.actualProgressPct <= 100
+        && data.plannedProgressPct is number && data.plannedProgressPct >= 0 && data.plannedProgressPct <= 100
+        && data.spi is number && data.spi >= 0 && data.spi <= 10
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWellPadCreateKeys(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'code', 'startDate', 'endDate', 'reportingDate',
+          'forecastMethod', 'status', 'activityCount', 'actualProgressPct',
+          'plannedProgressPct', 'spi', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'code', 'field', 'contractor', 'rigName',
+          'targetDepth', 'wellCount', 'budgetUsd', 'startDate', 'endDate',
+          'reportingDate', 'forecastMethod', 'status', 'notes',
+          'activityCount', 'actualProgressPct', 'plannedProgressPct', 'spi',
+          'createdAt', 'updatedAt'
+        ]);
+    }
+
+    function isValidActivity(data, expectedPadId) {
+      return data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.wellPadId is string
+        && data.wellPadId == expectedPadId
+        && isValidId(data.wellPadId)
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 16
+        && data.categoryCode is string && data.categoryCode.size() >= 1 && data.categoryCode.size() <= 8
+        && data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 80
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && isIsoDate(data.planStart)
+        && isIsoDate(data.planFinish)
+        && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 365
+        && data.weighting is number && data.weighting >= 0 && data.weighting <= 100
+        && data.planDays is map && data.planDays.size() <= 366
+        && data.actualDays is map && data.actualDays.size() <= 366
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivityCreateKeys(data) {
+      return data.keys().hasAll([
+          'ownerId', 'wellPadId', 'code', 'categoryCode', 'categoryName',
+          'name', 'sortOrder', 'planStart', 'planFinish', 'durationDays',
+          'weighting', 'planDays', 'actualDays', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'wellPadId', 'code', 'categoryCode', 'categoryName',
+          'name', 'sortOrder', 'planStart', 'planFinish', 'durationDays',
+          'weighting', 'planDays', 'actualDays', 'createdAt', 'updatedAt'
+        ]);
+    }
+
+    // ---- Well Pads Collection ----
+    match /wellPads/{wellPadId} {
+      allow get: if isSignedIn() && isValidId(wellPadId) && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(wellPadId)
+        && isValidWellPadCreateKeys(incoming())
+        && isValidWellPad(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(wellPadId)
+        && isValidWellPad(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Update parameters when not completed
+          (existing().status != 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'code', 'field', 'contractor', 'rigName', 'targetDepth',
+            'wellCount', 'budgetUsd', 'startDate', 'endDate', 'reportingDate',
+            'forecastMethod', 'status', 'notes', 'activityCount',
+            'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
+          ])) ||
+          // Action 2: Update progress summary metrics when not completed
+          (existing().status != 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'activityCount', 'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
+          ])) ||
+          // Action 3: Update forecast method or reporting date when not completed
+          (existing().status != 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'forecastMethod', 'reportingDate', 'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
+          ])) ||
+          // Action 4: Reopen a completed pad
+          (existing().status == 'completed' && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(wellPadId)
+        && existing().ownerId == request.auth.uid;
+
+      // ---- WBS Activities Subcollection ----
+      match /activities/{activityId} {
+        allow get: if isSignedIn()
+          && isValidId(wellPadId)
+          && isValidId(activityId)
+          && existing().ownerId == request.auth.uid
+          && isOwnerOfPad(wellPadId);
+
+        allow list: if isSignedIn()
+          && resource.data.ownerId == request.auth.uid
+          && isOwnerOfPad(wellPadId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(activityId)
+          && isValidActivityCreateKeys(incoming())
+          && isValidActivity(incoming(), wellPadId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isOwnerOfPadAfter(wellPadId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(activityId)
+          && isValidActivity(incoming(), wellPadId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().wellPadId == existing().wellPadId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isOwnerOfPad(wellPadId)
+          && isPadOpen(wellPadId)
+          && (
+            // Action 1: Update daily plan/actual maps
+            incoming().diff(existing()).affectedKeys().hasOnly(['planDays', 'actualDays', 'updatedAt']) ||
+            // Action 2: Edit activity definition & schedule
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'code', 'categoryCode', 'categoryName', 'name', 'sortOrder',
+              'planStart', 'planFinish', 'durationDays', 'weighting',
+              'planDays', 'actualDays', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(activityId)
+          && existing().ownerId == request.auth.uid
+          && isOwnerOfPad(wellPadId)
+          && isPadOpen(wellPadId);
+      }
+    }
+  }
+}

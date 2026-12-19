@@ -1,0 +1,6 @@
+{
+  "name": "RigPad Controls — Well Pad Construction Tracker",
+  "description": "Daily progress tracking dashboard for well pad construction with WBS matrices, S-curve progress charts, automatic prognose forecasting, and multi-pad management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

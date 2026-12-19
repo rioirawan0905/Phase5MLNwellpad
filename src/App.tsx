@@ -1,0 +1,791 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  BarChart3,
+  Grid3X3,
+  LayoutDashboard,
+  LogIn,
+  LogOut,
+  Menu,
+  Plus,
+  Settings2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { auth, googleProvider } from './lib/firebase';
+import {
+  addActivityToPad,
+  createWellPadWithActivities,
+  deleteActivityFromPad,
+  deleteWellPadWithActivities,
+  listPadActivities,
+  listUserWellPads,
+  reopenCompletedPad,
+  saveActivityChangesBatch,
+  updateWellPadParams,
+  type CreateWellPadInput,
+} from './lib/firestoreService';
+import { computePadAnalytics } from './lib/forecasting';
+import { buildPreviewPadAndActivities, buildReferenceActivities, REFERENCE_WELL_PAD_BASE } from './lib/seedData';
+import { OverviewView } from './components/OverviewView';
+import { DailyMatrixView } from './components/DailyMatrixView';
+import { AnalyticsView } from './components/AnalyticsView';
+import { ParametersView } from './components/ParametersView';
+import { NewWellPadModal } from './components/NewWellPadModal';
+import type { AppView, ForecastMethod, WbsActivity, WellPad } from './types/wellpad';
+
+const NAV_ITEMS: { id: AppView; label: string; icon: typeof LayoutDashboard }[] = [
+  { id: 'overview', label: 'Overview & S-Curve', icon: LayoutDashboard },
+  { id: 'matrix', label: 'Daily Matrix', icon: Grid3X3 },
+  { id: 'analytics', label: 'WBS Analytics', icon: BarChart3 },
+  { id: 'parameters', label: 'Parameters', icon: Settings2 },
+];
+
+export default function App() {
+  const previewBundle = useMemo(() => buildPreviewPadAndActivities(), []);
+
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+
+  const [pads, setPads] = useState<WellPad[]>([previewBundle.pad]);
+  const [activePadId, setActivePadId] = useState<string>(previewBundle.pad.id);
+  const [activitiesByPad, setActivitiesByPad] = useState<Record<string, WbsActivity[]>>({
+    [previewBundle.pad.id]: previewBundle.activities,
+  });
+
+  const [dirtyActivityIds, setDirtyActivityIds] = useState<Set<string>>(new Set());
+  const [activeView, setActiveView] = useState<AppView>('overview');
+  const [matrixCategoryFilter, setMatrixCategoryFilter] = useState<string>('all');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [newPadModalOpen, setNewPadModalOpen] = useState(false);
+
+  const [loadingPads, setLoadingPads] = useState(false);
+  const [loadingActivities, setLoadingActivities] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [toast, setToast] = useState<{ message: string; tone: 'ok' | 'error' } | null>(null);
+
+  const notify = useCallback((message: string, tone: 'ok' | 'error' = 'ok') => {
+    setToast({ message, tone });
+    window.setTimeout(() => {
+      setToast((curr) => (curr?.message === message ? null : curr));
+    }, 3600);
+  }, []);
+
+  // Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Load user's Firestore well pads when signed in
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setPads([previewBundle.pad]);
+      setActivePadId(previewBundle.pad.id);
+      setActivitiesByPad({ [previewBundle.pad.id]: previewBundle.activities });
+      setDirtyActivityIds(new Set());
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingPads(true);
+    listUserWellPads(user.uid)
+      .then((cloudPads) => {
+        if (cancelled) return;
+        const sorted = [...cloudPads].sort((a, b) => a.code.localeCompare(b.code));
+        const combined = [previewBundle.pad, ...sorted];
+        setPads(combined);
+        if (sorted.length > 0) {
+          setActivePadId(sorted[0].id);
+        } else {
+          setActivePadId(previewBundle.pad.id);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          notify(err instanceof Error ? err.message : 'Unable to load well pads.', 'error');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPads(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, previewBundle, notify]);
+
+  // Load activities for the active cloud well pad
+  useEffect(() => {
+    if (!user || activePadId === previewBundle.pad.id) return;
+    if (activitiesByPad[activePadId]) return;
+
+    let cancelled = false;
+    setLoadingActivities(true);
+    listPadActivities(activePadId, user.uid)
+      .then((acts) => {
+        if (cancelled) return;
+        setActivitiesByPad((prev) => ({ ...prev, [activePadId]: acts }));
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          notify(err instanceof Error ? err.message : 'Unable to load WBS activities.', 'error');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingActivities(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, activePadId, previewBundle.pad.id, activitiesByPad, notify]);
+
+  const activePad = useMemo(
+    () => pads.find((p) => p.id === activePadId) || previewBundle.pad,
+    [pads, activePadId, previewBundle.pad]
+  );
+
+  const activeActivities = useMemo(
+    () => activitiesByPad[activePad.id] || [],
+    [activitiesByPad, activePad.id]
+  );
+
+  const analytics = useMemo(
+    () => computePadAnalytics(activePad, activeActivities),
+    [activePad, activeActivities]
+  );
+
+  const isPadEditable = Boolean(user && !activePad.isPreview && activePad.status !== 'completed');
+  const cloudPads = useMemo(() => pads.filter((p) => !p.isPreview), [pads]);
+
+  const handleSignIn = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      notify('Signed in with Google.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Google sign-in was cancelled.', 'error');
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
+      notify('Signed out.');
+    } catch {
+      notify('Failed to sign out.', 'error');
+    }
+  };
+
+  const handleCreateWellPad = async (input: CreateWellPadInput) => {
+    if (!user) {
+      await handleSignIn();
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const tempPad: WellPad = {
+        ...input,
+        id: 'temp',
+        ownerId: user.uid,
+        activityCount: input.activities.length,
+        actualProgressPct: 0,
+        plannedProgressPct: 0,
+        spi: 0,
+      };
+      const tempActs: WbsActivity[] = input.activities.map((a, idx) => ({
+        ...a,
+        id: `t_${idx}`,
+        ownerId: user.uid,
+        wellPadId: 'temp',
+      }));
+      const summary = computePadAnalytics(tempPad, tempActs);
+
+      const { pad, activities } = await createWellPadWithActivities(input, {
+        actualProgressPct: summary.actualToDatePct,
+        plannedProgressPct: summary.plannedToDatePct,
+        spi: summary.spi,
+      });
+
+      setPads((prev) => [...prev, pad]);
+      setActivitiesByPad((prev) => ({ ...prev, [pad.id]: activities }));
+      setActivePadId(pad.id);
+      setDirtyActivityIds(new Set());
+      setActiveView('overview');
+      notify(`Created ${pad.name}.`);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleImportReferenceToCloud = async () => {
+    if (!user) {
+      await handleSignIn();
+      return;
+    }
+    try {
+      await handleCreateWellPad({
+        name: REFERENCE_WELL_PAD_BASE.name.replace(' (Reference Matrix)', ''),
+        code: `${REFERENCE_WELL_PAD_BASE.code}-${cloudPads.length + 1}`,
+        field: REFERENCE_WELL_PAD_BASE.field,
+        contractor: REFERENCE_WELL_PAD_BASE.contractor,
+        rigName: REFERENCE_WELL_PAD_BASE.rigName,
+        targetDepth: REFERENCE_WELL_PAD_BASE.targetDepth,
+        wellCount: REFERENCE_WELL_PAD_BASE.wellCount,
+        budgetUsd: REFERENCE_WELL_PAD_BASE.budgetUsd,
+        startDate: REFERENCE_WELL_PAD_BASE.startDate,
+        endDate: REFERENCE_WELL_PAD_BASE.endDate,
+        reportingDate: REFERENCE_WELL_PAD_BASE.reportingDate,
+        forecastMethod: REFERENCE_WELL_PAD_BASE.forecastMethod,
+        status: 'active',
+        notes: REFERENCE_WELL_PAD_BASE.notes,
+        activities: buildReferenceActivities(),
+      });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to save reference well pad.', 'error');
+    }
+  };
+
+  const handleChangeForecastMethod = async (method: ForecastMethod) => {
+    setPads((prev) => prev.map((p) => (p.id === activePad.id ? { ...p, forecastMethod: method } : p)));
+    if (user && !activePad.isPreview && activePad.status !== 'completed') {
+      try {
+        await updateWellPadParams(activePad.id, {
+          forecastMethod: method,
+          actualProgressPct: analytics.actualToDatePct,
+          plannedProgressPct: analytics.plannedToDatePct,
+          spi: analytics.spi,
+        });
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Unable to save forecast mode.', 'error');
+      }
+    }
+  };
+
+  const handleCellChange = (
+    activityId: string,
+    rowType: 'plan' | 'actual',
+    date: string,
+    value: number | null
+  ) => {
+    if (!isPadEditable) return;
+    setActivitiesByPad((prev) => {
+      const list = prev[activePad.id] || [];
+      const next = list.map((act) => {
+        if (act.id !== activityId) return act;
+        const targetMap = { ...(rowType === 'plan' ? act.planDays : act.actualDays) };
+        if (value === null) {
+          delete targetMap[date];
+        } else {
+          targetMap[date] = value;
+        }
+        return rowType === 'plan'
+          ? { ...act, planDays: targetMap }
+          : { ...act, actualDays: targetMap };
+      });
+      return { ...prev, [activePad.id]: next };
+    });
+    setDirtyActivityIds((prev) => {
+      const copy = new Set(prev);
+      copy.add(activityId);
+      return copy;
+    });
+  };
+
+  const handleSaveMatrixChanges = async () => {
+    if (!isPadEditable || dirtyActivityIds.size === 0) return;
+    const modified = activeActivities.filter((a) => dirtyActivityIds.has(a.id));
+    setIsSaving(true);
+    try {
+      await saveActivityChangesBatch(activePad.id, modified, {
+        activityCount: activeActivities.length,
+        actualProgressPct: analytics.actualToDatePct,
+        plannedProgressPct: analytics.plannedToDatePct,
+        spi: analytics.spi,
+      });
+      setPads((prev) =>
+        prev.map((p) =>
+          p.id === activePad.id
+            ? {
+                ...p,
+                actualProgressPct: analytics.actualToDatePct,
+                plannedProgressPct: analytics.plannedToDatePct,
+                spi: analytics.spi,
+              }
+            : p
+        )
+      );
+      setDirtyActivityIds(new Set());
+      notify(`Saved ${modified.length} updated WBS row${modified.length === 1 ? '' : 's'}.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to save daily changes.', 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleAddActivity = async (
+    act: Omit<WbsActivity, 'id' | 'ownerId' | 'wellPadId' | 'createdAt' | 'updatedAt'>
+  ) => {
+    if (!isPadEditable) return;
+    setIsSaving(true);
+    try {
+      const created = await addActivityToPad(activePad.id, act, activeActivities.length + 1);
+      setActivitiesByPad((prev) => ({
+        ...prev,
+        [activePad.id]: [...(prev[activePad.id] || []), created],
+      }));
+      setPads((prev) =>
+        prev.map((p) => (p.id === activePad.id ? { ...p, activityCount: activeActivities.length + 1 } : p))
+      );
+      notify(`Added WBS ${created.code} ${created.name}.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to add WBS activity.', 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDeleteActivity = async (activityId: string) => {
+    if (!isPadEditable) return;
+    const remaining = activeActivities.filter((a) => a.id !== activityId);
+    const nextStats = computePadAnalytics(activePad, remaining);
+    setIsSaving(true);
+    try {
+      await deleteActivityFromPad(activePad.id, activityId, {
+        activityCount: remaining.length,
+        actualProgressPct: nextStats.actualToDatePct,
+        plannedProgressPct: nextStats.plannedToDatePct,
+        spi: nextStats.spi,
+      });
+      setActivitiesByPad((prev) => ({ ...prev, [activePad.id]: remaining }));
+      setDirtyActivityIds((prev) => {
+        const next = new Set(prev);
+        next.delete(activityId);
+        return next;
+      });
+      notify('Removed WBS activity.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to delete WBS activity.', 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSavePadParams = async (updates: Partial<WellPad>) => {
+    if (!isPadEditable) return;
+    setIsSaving(true);
+    try {
+      const merged: WellPad = { ...activePad, ...updates };
+      const recalculated = computePadAnalytics(merged, activeActivities);
+      const payload = {
+        ...updates,
+        actualProgressPct: recalculated.actualToDatePct,
+        plannedProgressPct: recalculated.plannedToDatePct,
+        spi: recalculated.spi,
+      };
+      await updateWellPadParams(activePad.id, payload);
+      setPads((prev) => prev.map((p) => (p.id === activePad.id ? { ...p, ...payload } : p)));
+      notify('Project parameters saved.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to save parameters.', 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleReopenPad = async () => {
+    if (!user || activePad.isPreview) return;
+    setIsSaving(true);
+    try {
+      await reopenCompletedPad(activePad.id);
+      setPads((prev) => prev.map((p) => (p.id === activePad.id ? { ...p, status: 'active' } : p)));
+      notify('Well pad reopened for editing.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to reopen well pad.', 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDuplicatePad = async () => {
+    if (!user) return;
+    try {
+      await handleCreateWellPad({
+        name: `${activePad.name.replace(' (Reference Matrix)', '')} Copy`,
+        code: `${activePad.code}-C${cloudPads.length + 1}`,
+        field: activePad.field,
+        contractor: activePad.contractor,
+        rigName: activePad.rigName,
+        targetDepth: activePad.targetDepth,
+        wellCount: activePad.wellCount,
+        budgetUsd: activePad.budgetUsd,
+        startDate: activePad.startDate,
+        endDate: activePad.endDate,
+        reportingDate: activePad.reportingDate,
+        forecastMethod: activePad.forecastMethod,
+        status: 'active',
+        notes: activePad.notes,
+        activities: activeActivities.map(({ id: _i, ownerId: _o, wellPadId: _w, createdAt: _c, updatedAt: _u, ...rest }) => rest),
+      });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to duplicate well pad.', 'error');
+    }
+  };
+
+  const handleDeletePad = async () => {
+    if (!user || activePad.isPreview) return;
+    setIsSaving(true);
+    try {
+      await deleteWellPadWithActivities(
+        activePad.id,
+        activeActivities.map((a) => a.id)
+      );
+      const remaining = pads.filter((p) => p.id !== activePad.id);
+      setPads(remaining);
+      setActivePadId(remaining[0]?.id || previewBundle.pad.id);
+      setDirtyActivityIds(new Set());
+      setActiveView('overview');
+      notify(`Deleted ${activePad.code}.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to delete well pad.', 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSelectPad = (padId: string) => {
+    setActivePadId(padId);
+    setDirtyActivityIds(new Set());
+    setMatrixCategoryFilter('all');
+    setMobileMenuOpen(false);
+  };
+
+  const sidebarContent = (
+    <div className="flex flex-col h-full">
+      <div className="px-5 py-5 border-b border-slate-200">
+        <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
+          RigPad Controls
+        </span>
+      </div>
+
+      <nav className="px-3 py-4 space-y-1">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = activeView === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setActiveView(item.id);
+                setMobileMenuOpen(false);
+              }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+                active
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Well Pads Selector */}
+      <div className="px-3 pt-4 border-t border-slate-200 flex-1 overflow-y-auto">
+        <div className="px-2 flex items-center justify-between mb-2">
+          <span className="text-xs font-semibold text-slate-500">Well Pads ({pads.length})</span>
+          <button
+            type="button"
+            onClick={() => {
+              if (!user) {
+                void handleSignIn();
+              } else {
+                setNewPadModalOpen(true);
+              }
+              setMobileMenuOpen(false);
+            }}
+            className="text-xs font-medium text-blue-700 hover:text-blue-800 inline-flex items-center gap-0.5"
+          >
+            <Plus className="w-3.5 h-3.5" /> New
+          </button>
+        </div>
+
+        <div className="space-y-1">
+          {loadingPads && (
+            <div className="px-2 py-3 text-xs text-slate-400">Loading workspace…</div>
+          )}
+          {pads.map((pad) => {
+            const selected = pad.id === activePad.id;
+            return (
+              <button
+                key={pad.id}
+                type="button"
+                onClick={() => handleSelectPad(pad.id)}
+                className={`w-full text-left px-3 py-2.5 rounded-lg transition-colors border ${
+                  selected
+                    ? 'bg-blue-50/70 border-blue-200 text-slate-900'
+                    : 'bg-transparent border-transparent hover:bg-slate-100 text-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-semibold text-slate-900 truncate">
+                    {pad.code}
+                  </span>
+                  <span className="font-mono text-xs tabular-nums text-slate-600">
+                    {(pad.id === activePad.id ? analytics.actualToDatePct : pad.actualProgressPct).toFixed(1)}%
+                  </span>
+                </div>
+                <div className="text-xs text-slate-500 truncate mt-0.5">
+                  {pad.isPreview ? 'Reference Matrix (Preview)' : pad.name}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {user && cloudPads.length === 0 && (
+          <div className="mt-4 mx-1 p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+            <p className="text-xs text-slate-600 leading-relaxed">
+              No saved well pads in your cloud workspace yet.
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleImportReferenceToCloud()}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Save Reference Pad
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Account Footer */}
+      <div className="p-4 border-t border-slate-200">
+        {user ? (
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-slate-900 truncate">
+                {user.displayName || 'Project Engineer'}
+              </div>
+              <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              aria-label="Sign out"
+              className="p-2 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 shrink-0"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void handleSignIn()}
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            <LogIn className="w-4 h-4" />
+            Sign in with Google
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex lg:flex-col w-[256px] shrink-0 bg-white border-r border-slate-200 sticky top-0 h-screen">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-950/40"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative z-10 w-[272px] max-w-[85vw] bg-white h-full border-r border-slate-200 flex flex-col">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="Close navigation"
+              className="absolute top-4 right-3 p-1.5 text-slate-500 hover:text-slate-900"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            {sidebarContent}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar Contract (single row, compact height <= 15% on mobile) */}
+        <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open menu"
+              className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-2 text-sm min-w-0">
+              <span className="hidden sm:inline text-slate-400 whitespace-nowrap">Well Pads</span>
+              <span className="hidden sm:inline text-slate-300">/</span>
+              <span className="font-mono font-semibold text-slate-900 truncate">{activePad.code}</span>
+              <span className="text-slate-300 hidden md:inline">/</span>
+              <span className="hidden md:inline text-slate-600 whitespace-nowrap">
+                {NAV_ITEMS.find((n) => n.id === activeView)?.label}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            {!user && (
+              <button
+                type="button"
+                onClick={() => void handleSignIn()}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Sign in
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (!user) {
+                  void handleSignIn();
+                } else {
+                  setNewPadModalOpen(true);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              New Well Pad
+            </button>
+          </div>
+        </header>
+
+        {/* Preview Notice Bar when viewing built-in reference matrix */}
+        {activePad.isPreview && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+            <span>
+              Viewing the reference WP-14 matrix transcribed from your attached spreadsheet.{' '}
+              {user
+                ? 'Save it to your workspace or insert a new well pad to edit daily progress.'
+                : 'Sign in with Google to save new well pads and edit daily progress.'}
+            </span>
+            {user ? (
+              <button
+                type="button"
+                onClick={() => void handleImportReferenceToCloud()}
+                className="font-semibold text-amber-950 underline hover:no-underline whitespace-nowrap"
+              >
+                Save copy to workspace
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleSignIn()}
+                className="font-semibold text-amber-950 underline hover:no-underline whitespace-nowrap"
+              >
+                Sign in to save
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Active View Viewport */}
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1600px] w-full mx-auto">
+          {loadingActivities ? (
+            <div className="space-y-4">
+              <div className="h-10 w-64 bg-slate-200 rounded-lg animate-pulse" />
+              <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <div key={i} className="h-24 bg-slate-200/80 rounded-xl animate-pulse" />
+                ))}
+              </div>
+              <div className="h-[380px] bg-slate-200/70 rounded-xl animate-pulse" />
+            </div>
+          ) : activeView === 'overview' ? (
+            <OverviewView
+              pad={activePad}
+              analytics={analytics}
+              onChangeForecastMethod={(m) => void handleChangeForecastMethod(m)}
+              onNavigateToMatrix={(cat) => {
+                setMatrixCategoryFilter(cat || 'all');
+                setActiveView('matrix');
+              }}
+              onNavigateToAnalytics={() => setActiveView('analytics')}
+            />
+          ) : activeView === 'matrix' ? (
+            <DailyMatrixView
+              pad={activePad}
+              analytics={analytics}
+              initialCategoryFilter={matrixCategoryFilter}
+              isEditable={isPadEditable}
+              isSaving={isSaving}
+              dirtyCount={dirtyActivityIds.size}
+              onCellChange={handleCellChange}
+              onSaveChanges={() => void handleSaveMatrixChanges()}
+              onAddActivity={handleAddActivity}
+              onDeleteActivity={handleDeleteActivity}
+              onRequireSignIn={() => void handleSignIn()}
+            />
+          ) : activeView === 'analytics' ? (
+            <AnalyticsView pad={activePad} analytics={analytics} />
+          ) : (
+            <ParametersView
+              pad={activePad}
+              analytics={analytics}
+              isEditable={isPadEditable}
+              isSignedIn={Boolean(user)}
+              isSaving={isSaving}
+              onSaveParams={handleSavePadParams}
+              onReopenPad={handleReopenPad}
+              onDuplicatePad={handleDuplicatePad}
+              onDeletePad={handleDeletePad}
+              onRequireSignIn={() => void handleSignIn()}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* New Well Pad Creation Modal */}
+      <NewWellPadModal
+        open={newPadModalOpen}
+        onClose={() => setNewPadModalOpen(false)}
+        onCreate={handleCreateWellPad}
+        isSubmitting={isSaving}
+      />
+
+      {/* Non-intrusive toast notification */}
+      {toast && (
+        <div
+          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg text-xs font-medium shadow-md border ${
+            toast.tone === 'error'
+              ? 'bg-red-950 text-red-50 border-red-800'
+              : 'bg-slate-900 text-slate-50 border-slate-700'
+          }`}
+        >
+          {toast.message}
+        </div>
+      )}
+    </div>
+  );
+}
