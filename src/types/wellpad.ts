@@ -30,6 +30,17 @@ export interface WellPad {
   updatedAt?: unknown;
 }
 
+export interface PadEditor {
+  id: string;
+  ownerId: string;
+  wellPadId: string;
+  email: string;
+  label?: string;
+  role: 'editor';
+  addedBy: string;
+  createdAt?: unknown;
+}
+
 export interface WbsActivity {
   id: string;
   ownerId: string;

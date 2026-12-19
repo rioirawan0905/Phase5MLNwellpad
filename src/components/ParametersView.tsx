@@ -1,17 +1,24 @@
 import { useEffect, useState } from 'react';
-import { Copy, RotateCcw, Save, Trash2 } from 'lucide-react';
-import type { PadAnalytics, WellPad, WellPadStatus } from '../types/wellpad';
+import { Copy, RotateCcw, Save, Trash2, UserPlus, Users } from 'lucide-react';
+import type { PadAnalytics, PadEditor, WellPad, WellPadStatus } from '../types/wellpad';
 
 interface ParametersViewProps {
   pad: WellPad;
   analytics: PadAnalytics;
   isEditable: boolean;
+  isOwner: boolean;
+  isEditor: boolean;
   isSignedIn: boolean;
+  ownerEmail?: string | null;
+  editors: PadEditor[];
+  loadingEditors: boolean;
   isSaving: boolean;
   onSaveParams: (updates: Partial<WellPad>) => Promise<void>;
   onReopenPad: () => Promise<void>;
   onDuplicatePad: () => Promise<void>;
   onDeletePad: () => Promise<void>;
+  onAddEditor: (email: string, label: string) => Promise<void>;
+  onRemoveEditor: (editorKey: string) => Promise<void>;
   onRequireSignIn: () => void;
 }
 
@@ -19,12 +26,19 @@ export function ParametersView({
   pad,
   analytics,
   isEditable,
+  isOwner,
+  isEditor,
   isSignedIn,
+  ownerEmail,
+  editors,
+  loadingEditors,
   isSaving,
   onSaveParams,
   onReopenPad,
   onDuplicatePad,
   onDeletePad,
+  onAddEditor,
+  onRemoveEditor,
   onRequireSignIn,
 }: ParametersViewProps) {
   const [form, setForm] = useState({
@@ -43,6 +57,10 @@ export function ParametersView({
     notes: pad.notes,
   });
   const [savedNotice, setSavedNotice] = useState('');
+  const [editorEmail, setEditorEmail] = useState('');
+  const [editorLabel, setEditorLabel] = useState('');
+  const [editorError, setEditorError] = useState('');
+  const [editorBusy, setEditorBusy] = useState(false);
 
   useEffect(() => {
     setForm({
@@ -65,16 +83,74 @@ export function ParametersView({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isEditable) {
-      if (pad.isPreview) onRequireSignIn();
+      if (pad.isPreview || !isSignedIn) onRequireSignIn();
       return;
     }
-    await onSaveParams({
-      ...form,
+
+    const payload: Partial<WellPad> = {
+      name: form.name,
+      code: form.code,
+      field: form.field,
+      contractor: form.contractor,
+      rigName: form.rigName,
+      targetDepth: form.targetDepth,
       wellCount: Math.max(1, Math.min(50, Number(form.wellCount) || 1)),
       budgetUsd: Math.max(0, Number(form.budgetUsd) || 0),
-    });
+      startDate: form.startDate,
+      endDate: form.endDate,
+      reportingDate: form.reportingDate,
+      notes: form.notes,
+    };
+
+    // Only the pad owner can transition lifecycle status (enforced in Firestore rules)
+    if (isOwner) {
+      payload.status = form.status;
+    }
+
+    await onSaveParams(payload);
     setSavedNotice('Parameters updated.');
     window.setTimeout(() => setSavedNotice(''), 2500);
+  };
+
+  const handleAddEditorSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEditorError('');
+    const normalized = editorEmail.trim().toLowerCase();
+    if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+      setEditorError('Enter a valid Google email address.');
+      return;
+    }
+    if (ownerEmail && normalized === ownerEmail.trim().toLowerCase()) {
+      setEditorError('You are already the owner of this well pad.');
+      return;
+    }
+    if (editors.some((ed) => ed.email.toLowerCase() === normalized)) {
+      setEditorError('This email already has editor access.');
+      return;
+    }
+
+    setEditorBusy(true);
+    try {
+      await onAddEditor(normalized, editorLabel.trim());
+      setEditorEmail('');
+      setEditorLabel('');
+    } catch (err) {
+      setEditorError(err instanceof Error ? err.message : 'Unable to add editor.');
+    } finally {
+      setEditorBusy(false);
+    }
+  };
+
+  const handleRemove = async (editorKey: string) => {
+    setEditorError('');
+    setEditorBusy(true);
+    try {
+      await onRemoveEditor(editorKey);
+    } catch (err) {
+      setEditorError(err instanceof Error ? err.message : 'Unable to remove editor.');
+    } finally {
+      setEditorBusy(false);
+    }
   };
 
   return (
@@ -89,7 +165,7 @@ export function ParametersView({
           </p>
         </div>
 
-        {pad.status === 'completed' && !pad.isPreview && (
+        {pad.status === 'completed' && !pad.isPreview && isOwner && (
           <button
             type="button"
             onClick={() => void onReopenPad()}
@@ -100,6 +176,12 @@ export function ParametersView({
           </button>
         )}
       </div>
+
+      {isEditor && !isOwner && (
+        <div className="bg-blue-50/70 border border-blue-200 rounded-xl px-4 py-3 text-xs text-blue-900">
+          You have <strong>Editor</strong> access on this well pad. You can update parameters, daily progress, and WBS activities. Changing status, reopening, deleting, and managing team access are restricted to the pad owner.
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -226,16 +308,19 @@ export function ParametersView({
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
             <select
-              disabled={!isEditable}
+              disabled={!isEditable || !isOwner}
               value={form.status}
               onChange={(e) => setForm({ ...form, status: e.target.value as WellPadStatus })}
-              className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-600"
             >
               <option value="planning">Planning</option>
               <option value="active">Active</option>
               <option value="on_hold">On Hold</option>
               <option value="completed">Completed</option>
             </select>
+            {isEditor && !isOwner && (
+              <p className="text-[11px] text-slate-500 mt-1">Owner only</p>
+            )}
           </div>
         </div>
 
@@ -261,14 +346,105 @@ export function ParametersView({
 
           <button
             type="submit"
-            disabled={isSaving || (pad.status === 'completed' && !pad.isPreview)}
+            disabled={isSaving || (!isEditable && !pad.isPreview && isSignedIn) || (pad.status === 'completed' && !pad.isPreview)}
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:bg-slate-300 transition-colors"
           >
             <Save className="w-4 h-4" />
-            {pad.isPreview ? 'Sign in to save changes' : isSaving ? 'Saving…' : 'Save Parameters'}
+            {pad.isPreview || !isSignedIn
+              ? 'Sign in to save changes'
+              : !isEditable && pad.status !== 'completed'
+              ? 'Read-only access'
+              : isSaving
+              ? 'Saving…'
+              : 'Save Parameters'}
           </button>
         </div>
       </form>
+
+      {/* Owner-only Approved Editors Management */}
+      {isOwner && !pad.isPreview && (
+        <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
+          <div className="flex items-start gap-3">
+            <Users className="w-4 h-4 text-slate-700 mt-0.5 shrink-0" />
+            <div>
+              <h2 className="font-display text-sm font-semibold text-slate-900">
+                Approved Editors
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Add teammates by Google email so they can update this pad’s daily matrix, WBS activities, and parameters when signed in. Only you can change status, delete the pad, or manage editors.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleAddEditorSubmit} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <input
+              type="email"
+              required
+              placeholder="teammate@company.com"
+              value={editorEmail}
+              onChange={(e) => {
+                setEditorEmail(e.target.value);
+                if (editorError) setEditorError('');
+              }}
+              className="sm:col-span-6 px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+            <input
+              type="text"
+              maxLength={60}
+              placeholder="Role / label (optional)"
+              value={editorLabel}
+              onChange={(e) => setEditorLabel(e.target.value)}
+              className="sm:col-span-4 px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+            <button
+              type="submit"
+              disabled={editorBusy}
+              className="sm:col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 disabled:bg-slate-300 whitespace-nowrap shrink-0"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              Add
+            </button>
+          </form>
+
+          {editorError && (
+            <p className="text-xs text-red-700 font-medium">{editorError}</p>
+          )}
+
+          <div className="border-t border-slate-200 pt-3">
+            {loadingEditors ? (
+              <p className="text-xs text-slate-400">Loading approved editors…</p>
+            ) : editors.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No external editors added yet. Only your owner account can currently edit this well pad.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-100">
+                {editors.map((ed) => (
+                  <li key={ed.id} className="flex items-center justify-between gap-3 py-2.5">
+                    <div className="min-w-0">
+                      <div className="font-mono text-xs font-medium text-slate-900 truncate">
+                        {ed.email}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {ed.label ? `${ed.label} · Editor` : 'Approved Editor'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={editorBusy}
+                      onClick={() => void handleRemove(ed.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Secondary Lifecycle Actions */}
       {isSignedIn && (
@@ -276,7 +452,9 @@ export function ParametersView({
           <div>
             <h2 className="font-display text-sm font-semibold text-slate-900">Pad Actions</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Clone this schedule structure into a new well pad or permanently remove this record.
+              {isOwner
+                ? 'Clone this schedule structure into a new well pad or permanently remove this record.'
+                : 'Clone this well pad schedule structure into a new well pad owned by your account.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -289,7 +467,7 @@ export function ParametersView({
               Duplicate to Cloud
             </button>
 
-            {!pad.isPreview && (
+            {!pad.isPreview && isOwner && (
               <button
                 type="button"
                 onClick={() => void onDeletePad()}

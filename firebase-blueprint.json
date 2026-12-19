@@ -230,16 +230,75 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PadEditor": {
+      "title": "PadEditor",
+      "description": "Approved teammate editor grant keyed by normalized lowercase email (non-alphanumeric replaced with underscores). Isolated in a subcollection for PII protection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the well pad owner who granted editor access."
+        },
+        "wellPadId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent well pad document ID."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
+          "description": "Verified Google email address of the approved editor."
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Optional display label or role note for the teammate."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["editor"],
+          "description": "Assigned collaborator role."
+        },
+        "addedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owner who added this editor."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "wellPadId",
+        "email",
+        "role",
+        "addedBy",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
     "/wellPads/{wellPadId}": {
       "schema": { "$ref": "#/entities/WellPad" },
-      "description": "Owner-scoped well pad construction projects."
+      "description": "Publicly readable well pad construction projects editable by the owner or approved editors."
     },
     "/wellPads/{wellPadId}/activities/{activityId}": {
       "schema": { "$ref": "#/entities/WbsActivity" },
-      "description": "Owner-scoped WBS line items and daily progress maps under each well pad."
+      "description": "Publicly readable WBS line items and daily progress maps under each well pad, editable by owner or approved editors while the pad is open."
+    },
+    "/wellPads/{wellPadId}/editors/{editorKey}": {
+      "schema": { "$ref": "#/entities/PadEditor" },
+      "description": "Private PII-isolated approved editors subcollection. Owner manages and lists; individual verified users may only read their own grant key."
     }
   }
 }

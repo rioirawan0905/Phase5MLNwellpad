@@ -17,6 +17,18 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function hasVerifiedEmail() {
+      return isVerifiedUser()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3
+        && request.auth.token.email.size() <= 120;
+    }
+
+    function editorKeyFromAuth() {
+      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -39,10 +51,22 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/wellPads/$(wellPadId)).data.ownerId == request.auth.uid;
     }
 
-    function isOwnerOfPadAfter(wellPadId) {
+    function isApprovedEditor(wellPadId) {
+      return hasVerifiedEmail()
+        && exists(/databases/$(database)/documents/wellPads/$(wellPadId)/editors/$(editorKeyFromAuth()));
+    }
+
+    function isOwnerOrEditor(wellPadId) {
+      return isOwnerOfPad(wellPadId) || isApprovedEditor(wellPadId);
+    }
+
+    function isOwnerOrEditorAfter(wellPadId) {
       return isSignedIn()
         && existsAfter(/databases/$(database)/documents/wellPads/$(wellPadId))
-        && getAfter(/databases/$(database)/documents/wellPads/$(wellPadId)).data.ownerId == request.auth.uid;
+        && (
+          getAfter(/databases/$(database)/documents/wellPads/$(wellPadId)).data.ownerId == request.auth.uid
+          || isApprovedEditor(wellPadId)
+        );
     }
 
     function isPadOpen(wellPadId) {
@@ -52,7 +76,6 @@ service cloud.firestore {
     // ---- Validation Blueprints ----
     function isValidWellPad(data) {
       return data.ownerId is string
-        && data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
@@ -94,7 +117,6 @@ service cloud.firestore {
 
     function isValidActivity(data, expectedPadId) {
       return data.ownerId is string
-        && data.ownerId == request.auth.uid
         && isValidId(data.ownerId)
         && data.wellPadId is string
         && data.wellPadId == expectedPadId
@@ -127,6 +149,31 @@ service cloud.firestore {
         ]);
     }
 
+    function isValidEditor(data, expectedPadId, expectedKey) {
+      return data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.addedBy is string
+        && data.addedBy == request.auth.uid
+        && isValidId(data.addedBy)
+        && data.wellPadId is string
+        && data.wellPadId == expectedPadId
+        && isValidId(data.wellPadId)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 120
+        && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.email.lower().replace('[^a-z0-9]', '_') == expectedKey
+        && (!('label' in data) || (data.label is string && data.label.size() <= 60))
+        && data.role == 'editor'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEditorCreateKeys(data) {
+      return data.keys().hasAll(['ownerId', 'wellPadId', 'email', 'role', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'wellPadId', 'email', 'label', 'role', 'addedBy', 'createdAt']);
+    }
+
     // ---- Well Pads Collection ----
     match /wellPads/{wellPadId} {
       allow get: if isValidId(wellPadId)
@@ -139,40 +186,84 @@ service cloud.firestore {
         && isValidId(wellPadId)
         && isValidWellPadCreateKeys(incoming())
         && isValidWellPad(incoming())
+        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
       allow update: if isVerifiedUser()
         && isValidId(wellPadId)
         && isValidWellPad(incoming())
-        && existing().ownerId == request.auth.uid
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Update parameters when not completed
-          (existing().status != 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'code', 'field', 'contractor', 'rigName', 'targetDepth',
-            'wellCount', 'budgetUsd', 'startDate', 'endDate', 'reportingDate',
-            'forecastMethod', 'status', 'notes', 'activityCount',
-            'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
-          ])) ||
-          // Action 2: Update progress summary metrics when not completed
-          (existing().status != 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
-            'activityCount', 'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
-          ])) ||
-          // Action 3: Update forecast method or reporting date when not completed
-          (existing().status != 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
-            'forecastMethod', 'reportingDate', 'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
-          ])) ||
-          // Action 4: Reopen a completed pad
-          (existing().status == 'completed' && incoming().status == 'active'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          // Tier 1 (Owner): full edit when open + reopen when completed
+          (existing().ownerId == request.auth.uid && (
+            (existing().status != 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'code', 'field', 'contractor', 'rigName', 'targetDepth',
+              'wellCount', 'budgetUsd', 'startDate', 'endDate', 'reportingDate',
+              'forecastMethod', 'status', 'notes', 'activityCount',
+              'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
+            ])) ||
+            (existing().status != 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'activityCount', 'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
+            ])) ||
+            (existing().status != 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'forecastMethod', 'reportingDate', 'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
+            ])) ||
+            (existing().status == 'completed' && incoming().status == 'active'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          )) ||
+          // Tier 2 (Approved Editor): edit parameters & progress while open (cannot reopen completed pad or delete)
+          (isApprovedEditor(wellPadId) && existing().status != 'completed' && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'code', 'field', 'contractor', 'rigName', 'targetDepth',
+              'wellCount', 'budgetUsd', 'startDate', 'endDate', 'reportingDate',
+              'forecastMethod', 'notes', 'activityCount',
+              'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'activityCount', 'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'forecastMethod', 'reportingDate', 'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
+            ])
+          ))
         );
 
       allow delete: if isVerifiedUser()
         && isValidId(wellPadId)
         && existing().ownerId == request.auth.uid;
+
+      // ---- Approved Editors Subcollection (PII-isolated) ----
+      match /editors/{editorKey} {
+        allow get: if isValidId(wellPadId)
+          && isValidId(editorKey)
+          && isVerifiedUser()
+          && (
+            isOwnerOfPad(wellPadId)
+            || (hasVerifiedEmail() && editorKey == editorKeyFromAuth())
+          );
+
+        allow list: if isVerifiedUser()
+          && request.query.limit <= 50
+          && isOwnerOfPad(wellPadId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(editorKey)
+          && isOwnerOfPad(wellPadId)
+          && isValidEditorCreateKeys(incoming())
+          && isValidEditor(incoming(), wellPadId, editorKey)
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(editorKey)
+          && isOwnerOfPad(wellPadId);
+      }
 
       // ---- WBS Activities Subcollection ----
       match /activities/{activityId} {
@@ -190,23 +281,22 @@ service cloud.firestore {
           && isValidActivity(incoming(), wellPadId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isOwnerOfPadAfter(wellPadId);
+          && isOwnerOrEditorAfter(wellPadId)
+          && incoming().ownerId == getAfter(/databases/$(database)/documents/wellPads/$(wellPadId)).data.ownerId
+          && getAfter(/databases/$(database)/documents/wellPads/$(wellPadId)).data.status != 'completed';
 
         allow update: if isVerifiedUser()
           && isValidId(wellPadId)
           && isValidId(activityId)
           && isValidActivity(incoming(), wellPadId)
-          && existing().ownerId == request.auth.uid
           && incoming().ownerId == existing().ownerId
           && incoming().wellPadId == existing().wellPadId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && isOwnerOfPad(wellPadId)
+          && isOwnerOrEditor(wellPadId)
           && isPadOpen(wellPadId)
           && (
-            // Action 1: Update daily plan/actual maps
             incoming().diff(existing()).affectedKeys().hasOnly(['planDays', 'actualDays', 'updatedAt']) ||
-            // Action 2: Edit activity definition & schedule
             incoming().diff(existing()).affectedKeys().hasOnly([
               'code', 'categoryCode', 'categoryName', 'name', 'sortOrder',
               'planStart', 'planFinish', 'durationDays', 'weighting',
@@ -217,9 +307,10 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(wellPadId)
           && isValidId(activityId)
-          && existing().ownerId == request.auth.uid
-          && isOwnerOfPad(wellPadId)
-          && (isPadOpen(wellPadId) || !existsAfter(/databases/$(database)/documents/wellPads/$(wellPadId)));
+          && (
+            (isOwnerOrEditor(wellPadId) && isPadOpen(wellPadId))
+            || (isOwnerOfPad(wellPadId) && !existsAfter(/databases/$(database)/documents/wellPads/$(wellPadId)))
+          );
       }
     }
   }

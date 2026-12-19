@@ -18,12 +18,16 @@ import {
 import { auth, googleProvider } from './lib/firebase';
 import {
   addActivityToPad,
+  addPadEditor,
+  checkIsPadEditor,
   createWellPadWithActivities,
   deleteActivityFromPad,
   deleteWellPadWithActivities,
   listPadActivities,
+  listPadEditors,
   listPublicPadActivities,
   listPublicWellPads,
+  removePadEditor,
   reopenCompletedPad,
   saveActivityChangesBatch,
   updateWellPadParams,
@@ -39,7 +43,7 @@ import { ParametersView } from './components/ParametersView';
 import { PortfolioView } from './components/PortfolioView';
 import { NewWellPadModal } from './components/NewWellPadModal';
 import { DeleteWellPadModal } from './components/DeleteWellPadModal';
-import type { AppView, ForecastMethod, WbsActivity, WellPad } from './types/wellpad';
+import type { AppView, ForecastMethod, PadEditor, WbsActivity, WellPad } from './types/wellpad';
 
 const NAV_ITEMS: { id: AppView; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview & S-Curve', icon: LayoutDashboard },
@@ -69,6 +73,9 @@ export default function App() {
 
   const [loadingPads, setLoadingPads] = useState(false);
   const [loadingActivities, setLoadingActivities] = useState(false);
+  const [loadingEditors, setLoadingEditors] = useState(false);
+  const [editorPadIds, setEditorPadIds] = useState<Set<string>>(new Set());
+  const [editorsByPad, setEditorsByPad] = useState<Record<string, PadEditor[]>>({});
   const [isSaving, setIsSaving] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: 'ok' | 'error' } | null>(null);
 
@@ -208,10 +215,72 @@ export default function App() {
     [activePad, activeActivities]
   );
 
+  const isPadOwner = Boolean(
+    user && !activePad.isPreview && activePad.ownerId === user.uid
+  );
+  const isPadEditor = Boolean(
+    user && !activePad.isPreview && !isPadOwner && editorPadIds.has(activePad.id)
+  );
   const isPadEditable = Boolean(
-    user && !activePad.isPreview && activePad.ownerId === user.uid && activePad.status !== 'completed'
+    (isPadOwner || isPadEditor) && activePad.status !== 'completed'
   );
   const cloudPads = useMemo(() => pads.filter((p) => !p.isPreview), [pads]);
+
+  // Check approved-editor access on pads owned by other users
+  useEffect(() => {
+    const email = user?.email;
+    if (!user || !email) {
+      setEditorPadIds(new Set());
+      return;
+    }
+    const foreignPads = pads.filter((p) => !p.isPreview && p.ownerId !== user.uid);
+    if (foreignPads.length === 0) {
+      setEditorPadIds(new Set());
+      return;
+    }
+
+    let cancelled = false;
+    Promise.all(
+      foreignPads.map(async (p) => {
+        const ok = await checkIsPadEditor(p.id, email);
+        return ok ? p.id : null;
+      })
+    ).then((ids) => {
+      if (cancelled) return;
+      setEditorPadIds(new Set(ids.filter((id): id is string => Boolean(id))));
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, pads]);
+
+  // Load approved editors list when the pad owner opens Parameters
+  useEffect(() => {
+    if (!isPadOwner || activeView !== 'parameters') return;
+    if (editorsByPad[activePad.id]) return;
+
+    let cancelled = false;
+    setLoadingEditors(true);
+    listPadEditors(activePad.id)
+      .then((list) => {
+        if (!cancelled) {
+          setEditorsByPad((prev) => ({ ...prev, [activePad.id]: list }));
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          notify(err instanceof Error ? err.message : 'Unable to load approved editors.', 'error');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingEditors(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isPadOwner, activeView, activePad.id, editorsByPad, notify]);
 
   const handleSignIn = async () => {
     try {
@@ -302,7 +371,7 @@ export default function App() {
 
   const handleChangeForecastMethod = async (method: ForecastMethod) => {
     setPads((prev) => prev.map((p) => (p.id === activePad.id ? { ...p, forecastMethod: method } : p)));
-    if (user && !activePad.isPreview && activePad.ownerId === user.uid && activePad.status !== 'completed') {
+    if (isPadEditable) {
       try {
         await updateWellPadParams(activePad.id, {
           forecastMethod: method,
@@ -429,7 +498,7 @@ export default function App() {
     if (!isPadEditable) return;
     setIsSaving(true);
     try {
-      const created = await addActivityToPad(activePad.id, act, activeActivities.length + 1);
+      const created = await addActivityToPad(activePad.id, activePad.ownerId, act, activeActivities.length + 1);
       setActivitiesByPad((prev) => ({
         ...prev,
         [activePad.id]: [...(prev[activePad.id] || []), created],
@@ -544,10 +613,20 @@ export default function App() {
         activityIds = fetched.map((a) => a.id);
       }
 
-      await deleteWellPadWithActivities(targetPad.id, activityIds);
+      const existingEditors = editorsByPad[targetPad.id]
+        ? editorsByPad[targetPad.id]
+        : await listPadEditors(targetPad.id);
+      const editorIds = existingEditors.map((e) => e.id);
+
+      await deleteWellPadWithActivities(targetPad.id, activityIds, editorIds);
       const remaining = pads.filter((p) => p.id !== targetPad.id);
       setPads(remaining);
       setActivitiesByPad((prev) => {
+        const next = { ...prev };
+        delete next[targetPad.id];
+        return next;
+      });
+      setEditorsByPad((prev) => {
         const next = { ...prev };
         delete next[targetPad.id];
         return next;
@@ -565,6 +644,29 @@ export default function App() {
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const handleAddEditor = async (email: string, label: string) => {
+    if (!isPadOwner || activePad.isPreview) return;
+    const added = await addPadEditor(activePad.id, email, label);
+    setEditorsByPad((prev) => {
+      const current = prev[activePad.id] || [];
+      const next = [...current.filter((e) => e.id !== added.id), added].sort((a, b) =>
+        a.email.localeCompare(b.email)
+      );
+      return { ...prev, [activePad.id]: next };
+    });
+    notify(`Added ${added.email} as an approved editor.`);
+  };
+
+  const handleRemoveEditor = async (editorKey: string) => {
+    if (!isPadOwner || activePad.isPreview) return;
+    await removePadEditor(activePad.id, editorKey);
+    setEditorsByPad((prev) => ({
+      ...prev,
+      [activePad.id]: (prev[activePad.id] || []).filter((e) => e.id !== editorKey),
+    }));
+    notify('Removed editor access.');
   };
 
   const handleSelectPad = (padId: string) => {
@@ -655,8 +757,13 @@ export default function App() {
                       {(pad.id === activePad.id ? analytics.actualToDatePct : pad.actualProgressPct).toFixed(1)}%
                     </span>
                   </div>
-                  <div className="text-xs text-slate-500 truncate mt-0.5">
-                    {pad.isPreview ? 'Reference Matrix (Preview)' : pad.name}
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500 mt-0.5">
+                    <span className="truncate">
+                      {pad.isPreview ? 'Reference Matrix (Preview)' : pad.name}
+                    </span>
+                    {user && !pad.isPreview && pad.ownerId !== user.uid && editorPadIds.has(pad.id) && (
+                      <span className="text-[10px] font-semibold text-blue-700 shrink-0">Editor</span>
+                    )}
                   </div>
                 </button>
                 {user && !pad.isPreview && pad.ownerId === user.uid && (
@@ -873,6 +980,18 @@ export default function App() {
               Sign in to edit
             </button>
           </div>
+        ) : isPadEditor ? (
+          <div className="bg-blue-50/70 border-b border-blue-200 px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-900">
+            <span>
+              Signed in as an approved <strong>Editor</strong> for {activePad.code}. You can update daily progress, WBS activities, and parameters.
+            </span>
+          </div>
+        ) : !isPadOwner ? (
+          <div className="bg-slate-100 border-b border-slate-200 px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
+            <span>
+              Read-only view for {activePad.code}. You can create your own well pads, or ask the pad owner to add <strong>{user.email}</strong> as an approved editor.
+            </span>
+          </div>
         ) : null}
 
         {/* Active View Viewport */}
@@ -931,12 +1050,19 @@ export default function App() {
               pad={activePad}
               analytics={analytics}
               isEditable={isPadEditable}
+              isOwner={isPadOwner}
+              isEditor={isPadEditor}
               isSignedIn={Boolean(user)}
+              ownerEmail={user?.email}
+              editors={editorsByPad[activePad.id] || []}
+              loadingEditors={loadingEditors}
               isSaving={isSaving}
               onSaveParams={handleSavePadParams}
               onReopenPad={handleReopenPad}
               onDuplicatePad={handleDuplicatePad}
               onDeletePad={async () => setPadToDelete(activePad)}
+              onAddEditor={handleAddEditor}
+              onRemoveEditor={handleRemoveEditor}
               onRequireSignIn={() => void handleSignIn()}
             />
           )}

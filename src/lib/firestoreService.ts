@@ -2,17 +2,19 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
   serverTimestamp,
+  setDoc,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { sanitizeId } from './dates';
-import type { ForecastMethod, WbsActivity, WellPad, WellPadStatus } from '../types/wellpad';
+import type { ForecastMethod, PadEditor, WbsActivity, WellPad, WellPadStatus } from '../types/wellpad';
 
 function clampStr(val: string | undefined, max: number): string {
   return (val || '').trim().slice(0, max);
@@ -89,6 +91,94 @@ export async function listPadActivities(wellPadId: string, uid: string): Promise
       .sort((a, b) => a.sortOrder - b.sortOrder);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function emailToEditorKey(email: string): string {
+  return email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 128);
+}
+
+export async function checkIsPadEditor(wellPadId: string, email: string): Promise<boolean> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || cleanEmail.length < 3 || cleanEmail.length > 120) return false;
+  const key = emailToEditorKey(cleanEmail);
+  try {
+    const snap = await getDoc(doc(db, 'wellPads', wellPadId, 'editors', key));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
+export async function listPadEditors(wellPadId: string): Promise<PadEditor[]> {
+  const path = `wellPads/${wellPadId}/editors`;
+  try {
+    const q = query(collection(db, path), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<PadEditor, 'id'>) }))
+      .sort((a, b) => a.email.localeCompare(b.email));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function addPadEditor(
+  wellPadId: string,
+  email: string,
+  label?: string
+): Promise<PadEditor> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('You must be signed in as the pad owner to add editors.');
+
+  const normalizedEmail = email.trim().toLowerCase();
+  if (
+    normalizedEmail.length < 3 ||
+    normalizedEmail.length > 120 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)
+  ) {
+    throw new Error('Please enter a valid Google email address.');
+  }
+
+  const editorKey = emailToEditorKey(normalizedEmail);
+  const path = `wellPads/${wellPadId}/editors/${editorKey}`;
+  const cleanLabel = clampStr(label, 60);
+
+  const payload: {
+    ownerId: string;
+    wellPadId: string;
+    email: string;
+    label?: string;
+    role: 'editor';
+    addedBy: string;
+    createdAt: ReturnType<typeof serverTimestamp>;
+  } = {
+    ownerId: uid,
+    wellPadId,
+    email: normalizedEmail,
+    role: 'editor',
+    addedBy: uid,
+    createdAt: serverTimestamp(),
+  };
+  if (cleanLabel) {
+    payload.label = cleanLabel;
+  }
+
+  try {
+    await setDoc(doc(db, 'wellPads', wellPadId, 'editors', editorKey), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return { id: editorKey, ...payload };
+}
+
+export async function removePadEditor(wellPadId: string, editorKey: string): Promise<void> {
+  const path = `wellPads/${wellPadId}/editors/${editorKey}`;
+  try {
+    await deleteDoc(doc(db, 'wellPads', wellPadId, 'editors', editorKey));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
@@ -279,6 +369,7 @@ export async function saveActivityChangesBatch(
 
 export async function addActivityToPad(
   padId: string,
+  padOwnerId: string,
   act: Omit<WbsActivity, 'id' | 'ownerId' | 'wellPadId' | 'createdAt' | 'updatedAt'>,
   newActivityCount: number
 ): Promise<WbsActivity> {
@@ -288,7 +379,7 @@ export async function addActivityToPad(
   const actId = `act_${sanitizeId(act.code)}_${Date.now().toString(36)}`;
   const batch = writeBatch(db);
   const actPayload = {
-    ownerId: uid,
+    ownerId: padOwnerId,
     wellPadId: padId,
     code: clampStr(act.code, 16) || 'NEW',
     categoryCode: clampStr(act.categoryCode, 8) || '1',
@@ -340,10 +431,17 @@ export async function deleteActivityFromPad(
   }
 }
 
-export async function deleteWellPadWithActivities(padId: string, activityIds: string[]): Promise<void> {
+export async function deleteWellPadWithActivities(
+  padId: string,
+  activityIds: string[],
+  editorIds: string[] = []
+): Promise<void> {
   const batch = writeBatch(db);
   activityIds.forEach((aid) => {
     batch.delete(doc(db, 'wellPads', padId, 'activities', aid));
+  });
+  editorIds.forEach((eid) => {
+    batch.delete(doc(db, 'wellPads', padId, 'editors', eid));
   });
   batch.delete(doc(db, 'wellPads', padId));
   try {

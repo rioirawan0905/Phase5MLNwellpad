@@ -1,26 +1,25 @@
-# Security Specification — RigPad Controls
+# Security Specification — MLN Phase 5 Wellpads Monitoring
 
 ## 1. Data Invariants
-- Every `/wellPads/{wellPadId}` document belongs to exactly one authenticated, email-verified user (`ownerId == request.auth.uid`).
-- Every `/wellPads/{wellPadId}/activities/{activityId}` document references an existing (or atomically batch-created via `getAfter`) parent `/wellPads/{wellPadId}` owned by the same `request.auth.uid`.
-- `ownerId`, `wellPadId`, and `createdAt` are strictly immutable after creation.
+- `/wellPads/{wellPadId}` and `/wellPads/{wellPadId}/activities/{activityId}` are publicly readable (bounded by `limit <= 50` and `limit <= 100` respectively and valid pad `status`) so stakeholders can inspect dashboards without signing in.
+- Every well pad belongs to one owner (`ownerId`), immutable after creation.
+- **Tier 1 (Owner)** has full write access when open, can reopen completed pads, delete pads, and manage `/wellPads/{wellPadId}/editors/{editorKey}`.
+- **Tier 2 (Approved Editor)** is granted via a PII-isolated document under `/wellPads/{wellPadId}/editors/{editorKey}` keyed by `email.lower().replace('[^a-z0-9]', '_')`. Verified editors can update pad parameters (except `status` and `ownerId`), edit daily progress maps, and add/edit/delete WBS activities while the pad is not `completed`.
+- Editors cannot list or read other editors' email addresses, cannot change `status` or `ownerId`, cannot reopen completed pads, and cannot delete the pad.
+- Removing an editor document immediately revokes access on the next Firestore request.
 - All timestamps (`createdAt`, `updatedAt`) must equal server `request.time`.
 - Document IDs must match `^[a-zA-Z0-9_\-]+$` and be at most 128 characters.
-- No PII (email, phone, address) is stored in any Firestore document.
-- Progress percentages are bounded between `0` and `100`; `durationDays` between `1` and `365`; `wellCount` between `1` and `50`; `planDays`/`actualDays` maps bounded to at most `366` keys.
-- All updates use strict `affectedKeys().hasOnly(...)` action branches wrapped by the entity validation helper.
-- Once a well pad reaches `status == 'completed'`, metadata/schedule updates are locked except explicitly reopening via the `reopen` action branch? To keep terminal state locking strict, no further activity edits or schedule updates are allowed once `status == 'completed'` unless the user explicitly transitions `status` back to `'active'` via the status transition action.
 
-## 2. Dirty Dozen Attack Payloads (All Must Return PERMISSION_DENIED)
-1. **Unauthenticated read/write** to `/wellPads/wp_1`.
+## 2. Attack Payloads (All Must Return PERMISSION_DENIED)
+1. **Unauthenticated write** to `/wellPads/wp_1` or `/wellPads/wp_1/editors/foo`.
 2. **Identity spoofing**: Creating `/wellPads/wp_spoof` with `ownerId: "victim_uid"`.
-3. **Unverified email write**: Creating `/wellPads/wp_unv` with `request.auth.token.email_verified == false`.
-4. **Shadow field injection on create**: Creating `/wellPads/wp_shadow` with an extra key `isAdmin: true`.
-5. **Shadow field injection on update**: Updating `/wellPads/wp_1` with `{ name: "Pad X", role: "admin" }`.
-6. **Cross-tenant list query**: Listing `/wellPads` without `where('ownerId', '==', uid)`.
-7. **Cross-tenant activity creation**: Creating `/wellPads/victim_pad/activities/act_1` under another user's well pad.
-8. **Orphaned activity creation**: Creating `/wellPads/nonexistent_pad/activities/act_1`.
-9. **Immutable owner tampering**: Updating `/wellPads/wp_1` to change `ownerId` or `createdAt`.
-10. **Client-forged timestamp**: Creating `/wellPads/wp_time` with `createdAt: Timestamp(2020-01-01)`.
-11. **Value poisoning / oversized string**: Updating `/wellPads/wp_1` with `name` of 200 characters or `actualProgressPct: 999`.
-12. **ID poisoning**: Creating `/wellPads/<150-char-junk-id>` or invalid characters.
+3. **Unverified email write**: Any write or editor grant check with `request.auth.token.email_verified == false`.
+4. **Shadow field injection**: Creating a pad, activity, or editor with extra unexpected fields.
+5. **Editor list enumeration**: Non-owner attempting to `list` `/wellPads/wp_1/editors`.
+6. **Cross-user editor email read**: Verified user A attempting to `get` `/wellPads/wp_1/editors/<user_b_key>`.
+7. **Privilege escalation by editor**: Approved editor attempting to add/remove editors, delete the pad, change `ownerId`, or modify `status`.
+8. **Activity owner spoofing by editor**: Approved editor creating an activity with their own UID instead of the parent pad's `ownerId`.
+9. **Completed pad mutation by editor**: Approved editor updating a completed pad or its activities.
+10. **Mismatched editor key**: Owner creating `/editors/wrong_key` whose `email` does not normalize to `wrong_key`.
+11. **Value poisoning / oversized string**: `name` > 80 chars, `email` > 120 chars, `actualProgressPct: 999`.
+12. **ID poisoning**: Creating documents with IDs > 128 chars or containing disallowed characters.
