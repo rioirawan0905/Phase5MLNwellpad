@@ -2,7 +2,7 @@ export type ForecastMethod = 'rolling14' | 'spi' | 'linear';
 
 export type WellPadStatus = 'planning' | 'active' | 'completed' | 'on_hold';
 
-export type AppView = 'overview' | 'matrix' | 'analytics' | 'parameters';
+export type AppView = 'portfolio' | 'overview' | 'matrix' | 'analytics' | 'parameters';
 
 export interface WellPad {
   id: string;

@@ -38,6 +38,36 @@ function sanitizeDayMap(map: Record<string, number> | undefined): Record<string,
   return out;
 }
 
+const PUBLIC_PAD_STATUSES: WellPadStatus[] = ['planning', 'active', 'completed', 'on_hold'];
+
+export async function listPublicWellPads(): Promise<WellPad[]> {
+  const path = 'wellPads';
+  try {
+    const q = query(
+      collection(db, path),
+      where('status', 'in', PUBLIC_PAD_STATUSES),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WellPad, 'id'>) }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function listPublicPadActivities(wellPadId: string): Promise<WbsActivity[]> {
+  const path = `wellPads/${wellPadId}/activities`;
+  try {
+    const q = query(collection(db, path), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<WbsActivity, 'id'>) }))
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
 export async function listUserWellPads(uid: string): Promise<WellPad[]> {
   const path = 'wellPads';
   try {

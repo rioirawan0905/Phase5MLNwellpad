@@ -129,9 +129,11 @@ service cloud.firestore {
 
     // ---- Well Pads Collection ----
     match /wellPads/{wellPadId} {
-      allow get: if isSignedIn() && isValidId(wellPadId) && existing().ownerId == request.auth.uid;
+      allow get: if isValidId(wellPadId)
+        && existing().status in ['planning', 'active', 'completed', 'on_hold'];
 
-      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow list: if resource.data.status in ['planning', 'active', 'completed', 'on_hold']
+        && request.query.limit <= 50;
 
       allow create: if isVerifiedUser()
         && isValidId(wellPadId)
@@ -174,15 +176,12 @@ service cloud.firestore {
 
       // ---- WBS Activities Subcollection ----
       match /activities/{activityId} {
-        allow get: if isSignedIn()
-          && isValidId(wellPadId)
+        allow get: if isValidId(wellPadId)
           && isValidId(activityId)
-          && existing().ownerId == request.auth.uid
-          && isOwnerOfPad(wellPadId);
+          && exists(/databases/$(database)/documents/wellPads/$(wellPadId));
 
-        allow list: if isSignedIn()
-          && resource.data.ownerId == request.auth.uid
-          && isOwnerOfPad(wellPadId);
+        allow list: if request.query.limit <= 100
+          && exists(/databases/$(database)/documents/wellPads/$(wellPadId));
 
         allow create: if isVerifiedUser()
           && isValidId(wellPadId)

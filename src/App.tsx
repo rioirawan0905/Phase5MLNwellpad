@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   BarChart3,
+  FileDown,
   Grid3X3,
+  Layers,
   LayoutDashboard,
   LogIn,
   LogOut,
@@ -20,7 +22,8 @@ import {
   deleteActivityFromPad,
   deleteWellPadWithActivities,
   listPadActivities,
-  listUserWellPads,
+  listPublicPadActivities,
+  listPublicWellPads,
   reopenCompletedPad,
   saveActivityChangesBatch,
   updateWellPadParams,
@@ -28,16 +31,19 @@ import {
 } from './lib/firestoreService';
 import { computePadAnalytics } from './lib/forecasting';
 import { buildPreviewPadAndActivities, buildReferenceActivities, REFERENCE_WELL_PAD_BASE } from './lib/seedData';
+import { exportWellPadPdfReport } from './lib/pdfReport';
 import { OverviewView } from './components/OverviewView';
 import { DailyMatrixView } from './components/DailyMatrixView';
 import { AnalyticsView } from './components/AnalyticsView';
 import { ParametersView } from './components/ParametersView';
+import { PortfolioView } from './components/PortfolioView';
 import { NewWellPadModal } from './components/NewWellPadModal';
 import { DeleteWellPadModal } from './components/DeleteWellPadModal';
 import type { AppView, ForecastMethod, WbsActivity, WellPad } from './types/wellpad';
 
 const NAV_ITEMS: { id: AppView; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview & S-Curve', icon: LayoutDashboard },
+  { id: 'portfolio', label: 'Portfolio Compare', icon: Layers },
   { id: 'matrix', label: 'Daily Matrix', icon: Grid3X3 },
   { id: 'analytics', label: 'WBS Analytics', icon: BarChart3 },
   { id: 'parameters', label: 'Parameters', icon: Settings2 },
@@ -46,7 +52,6 @@ const NAV_ITEMS: { id: AppView; label: string; icon: typeof LayoutDashboard }[] 
 export default function App() {
   const previewBundle = useMemo(() => buildPreviewPadAndActivities(), []);
 
-  const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
 
   const [pads, setPads] = useState<WellPad[]>([previewBundle.pad]);
@@ -78,39 +83,33 @@ export default function App() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
-      setAuthReady(true);
     });
     return unsub;
   }, []);
 
-  // Load user's Firestore well pads when signed in
+  // Load stored well pads directly from Firebase (no sign-in required for viewing)
   useEffect(() => {
-    if (!authReady) return;
-    if (!user) {
-      setPads([previewBundle.pad]);
-      setActivePadId(previewBundle.pad.id);
-      setActivitiesByPad({ [previewBundle.pad.id]: previewBundle.activities });
-      setDirtyActivityIds(new Set());
-      return;
-    }
-
     let cancelled = false;
     setLoadingPads(true);
-    listUserWellPads(user.uid)
+    listPublicWellPads()
       .then((cloudPads) => {
         if (cancelled) return;
         const sorted = [...cloudPads].sort((a, b) => a.code.localeCompare(b.code));
-        const combined = [previewBundle.pad, ...sorted];
-        setPads(combined);
         if (sorted.length > 0) {
-          setActivePadId(sorted[0].id);
+          setPads(sorted);
+          setActivePadId((prev) => (sorted.some((p) => p.id === prev) ? prev : sorted[0].id));
         } else {
+          setPads([previewBundle.pad]);
           setActivePadId(previewBundle.pad.id);
+          setActivitiesByPad((prev) => ({
+            ...prev,
+            [previewBundle.pad.id]: previewBundle.activities,
+          }));
         }
       })
       .catch((err) => {
         if (!cancelled) {
-          notify(err instanceof Error ? err.message : 'Unable to load well pads.', 'error');
+          notify(err instanceof Error ? err.message : 'Unable to load well pads from Firebase.', 'error');
         }
       })
       .finally(() => {
@@ -120,16 +119,16 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, user, previewBundle, notify]);
+  }, [previewBundle, notify]);
 
-  // Load activities for the active cloud well pad
+  // Load activities directly from Firebase for the selected well pad
   useEffect(() => {
-    if (!user || activePadId === previewBundle.pad.id) return;
+    if (!activePadId || activePadId === previewBundle.pad.id) return;
     if (activitiesByPad[activePadId]) return;
 
     let cancelled = false;
     setLoadingActivities(true);
-    listPadActivities(activePadId, user.uid)
+    listPublicPadActivities(activePadId)
       .then((acts) => {
         if (cancelled) return;
         setActivitiesByPad((prev) => ({ ...prev, [activePadId]: acts }));
@@ -146,7 +145,53 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [user, activePadId, previewBundle.pad.id, activitiesByPad, notify]);
+  }, [activePadId, previewBundle.pad.id, activitiesByPad, notify]);
+
+  // Load activities for all pads when entering the combined Portfolio Compare view
+  const [loadingPortfolio, setLoadingPortfolio] = useState(false);
+  useEffect(() => {
+    if (activeView !== 'portfolio') return;
+    const missing = pads.filter((p) => !p.isPreview && !activitiesByPad[p.id]);
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    setLoadingPortfolio(true);
+    Promise.all(
+      missing.map(async (p) => {
+        const acts = await listPublicPadActivities(p.id);
+        return [p.id, acts] as const;
+      })
+    )
+      .then((pairs) => {
+        if (cancelled) return;
+        setActivitiesByPad((prev) => {
+          const next = { ...prev };
+          for (const [id, acts] of pairs) next[id] = acts;
+          return next;
+        });
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          notify(err instanceof Error ? err.message : 'Unable to load some well pad activities.', 'error');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPortfolio(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeView, pads, activitiesByPad, notify]);
+
+  const portfolioItems = useMemo(
+    () =>
+      pads.map((pad) => ({
+        pad,
+        analytics: computePadAnalytics(pad, activitiesByPad[pad.id] || []),
+      })),
+    [pads, activitiesByPad]
+  );
 
   const activePad = useMemo(
     () => pads.find((p) => p.id === activePadId) || previewBundle.pad,
@@ -163,7 +208,9 @@ export default function App() {
     [activePad, activeActivities]
   );
 
-  const isPadEditable = Boolean(user && !activePad.isPreview && activePad.status !== 'completed');
+  const isPadEditable = Boolean(
+    user && !activePad.isPreview && activePad.ownerId === user.uid && activePad.status !== 'completed'
+  );
   const cloudPads = useMemo(() => pads.filter((p) => !p.isPreview), [pads]);
 
   const handleSignIn = async () => {
@@ -255,7 +302,7 @@ export default function App() {
 
   const handleChangeForecastMethod = async (method: ForecastMethod) => {
     setPads((prev) => prev.map((p) => (p.id === activePad.id ? { ...p, forecastMethod: method } : p)));
-    if (user && !activePad.isPreview && activePad.status !== 'completed') {
+    if (user && !activePad.isPreview && activePad.ownerId === user.uid && activePad.status !== 'completed') {
       try {
         await updateWellPadParams(activePad.id, {
           forecastMethod: method,
@@ -447,7 +494,7 @@ export default function App() {
   };
 
   const handleReopenPad = async () => {
-    if (!user || activePad.isPreview) return;
+    if (!user || activePad.isPreview || activePad.ownerId !== user.uid) return;
     setIsSaving(true);
     try {
       await reopenCompletedPad(activePad.id);
@@ -486,7 +533,7 @@ export default function App() {
   };
 
   const handleDeletePad = async (targetPad: WellPad = activePad) => {
-    if (!user || targetPad.isPreview) return;
+    if (!user || targetPad.isPreview || targetPad.ownerId !== user.uid) return;
     setIsSaving(true);
     try {
       let activityIds: string[];
@@ -529,9 +576,9 @@ export default function App() {
 
   const sidebarContent = (
     <div className="flex flex-col h-full">
-      <div className="px-5 py-5 border-b border-slate-200">
-        <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
-          RigPad Controls
+      <div className="px-5 py-4 border-b border-slate-200">
+        <span className="block font-display text-[15px] font-bold leading-snug tracking-tight text-slate-900 pr-6 lg:pr-0">
+          MLN Phase 5 Wellpads Monitoring
         </span>
       </div>
 
@@ -612,7 +659,7 @@ export default function App() {
                     {pad.isPreview ? 'Reference Matrix (Preview)' : pad.name}
                   </div>
                 </button>
-                {user && !pad.isPreview && (
+                {user && !pad.isPreview && pad.ownerId === user.uid && (
                   <button
                     type="button"
                     onClick={(e) => {
@@ -726,17 +773,41 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="hidden sm:inline text-slate-400 whitespace-nowrap">Well Pads</span>
-              <span className="hidden sm:inline text-slate-300">/</span>
-              <span className="font-mono font-semibold text-slate-900 truncate">{activePad.code}</span>
-              <span className="text-slate-300 hidden md:inline">/</span>
-              <span className="hidden md:inline text-slate-600 whitespace-nowrap">
-                {NAV_ITEMS.find((n) => n.id === activeView)?.label}
-              </span>
+              {activeView === 'portfolio' ? (
+                <>
+                  <span className="hidden sm:inline text-slate-400 whitespace-nowrap">Well Pads</span>
+                  <span className="hidden sm:inline text-slate-300">/</span>
+                  <span className="font-semibold text-slate-900 truncate">Portfolio Compare</span>
+                </>
+              ) : (
+                <>
+                  <span className="hidden sm:inline text-slate-400 whitespace-nowrap">Well Pads</span>
+                  <span className="hidden sm:inline text-slate-300">/</span>
+                  <span className="font-mono font-semibold text-slate-900 truncate">{activePad.code}</span>
+                  <span className="text-slate-300 hidden md:inline">/</span>
+                  <span className="hidden md:inline text-slate-600 whitespace-nowrap">
+                    {NAV_ITEMS.find((n) => n.id === activeView)?.label}
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {activeView !== 'portfolio' && (
+              <button
+                type="button"
+                onClick={() => {
+                  exportWellPadPdfReport(activePad, analytics);
+                  notify(`Exported PDF report for ${activePad.code}.`);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Export PDF</span>
+                <span className="sm:hidden">PDF</span>
+              </button>
+            )}
             {!user && (
               <button
                 type="button"
@@ -764,8 +835,8 @@ export default function App() {
           </div>
         </header>
 
-        {/* Preview Notice Bar when viewing built-in reference matrix */}
-        {activePad.isPreview && (
+        {/* Notice bar for preview matrix or read-only Firebase view */}
+        {activePad.isPreview ? (
           <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
             <span>
               Viewing the reference WP-14 matrix transcribed from your attached spreadsheet.{' '}
@@ -791,7 +862,18 @@ export default function App() {
               </button>
             )}
           </div>
-        )}
+        ) : !user ? (
+          <div className="bg-slate-100 border-b border-slate-200 px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
+            <span>Read-only view loaded from Firebase. Sign in with Google to edit daily progress or manage well pads.</span>
+            <button
+              type="button"
+              onClick={() => void handleSignIn()}
+              className="font-semibold text-slate-900 underline hover:no-underline whitespace-nowrap"
+            >
+              Sign in to edit
+            </button>
+          </div>
+        ) : null}
 
         {/* Active View Viewport */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1600px] w-full mx-auto">
@@ -805,6 +887,16 @@ export default function App() {
               </div>
               <div className="h-[380px] bg-slate-200/70 rounded-xl animate-pulse" />
             </div>
+          ) : activeView === 'portfolio' ? (
+            <PortfolioView
+              items={portfolioItems}
+              loading={loadingPortfolio}
+              onSelectPad={(padId) => {
+                handleSelectPad(padId);
+                setActiveView('overview');
+              }}
+              onNotify={notify}
+            />
           ) : activeView === 'overview' ? (
             <OverviewView
               pad={activePad}
