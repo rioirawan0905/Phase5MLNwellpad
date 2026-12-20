@@ -13,8 +13,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowRight, Calendar, Info, TrendingDown, TrendingUp } from 'lucide-react';
-import { formatCurrency, formatDisplayDate, formatFullDate } from '../lib/dates';
+import { ArrowRight, Calendar, Clock, Info, TrendingDown, TrendingUp } from 'lucide-react';
+import { formatCurrency, formatDisplayDate, formatFullDate, formatLastUpdated, toTimestampMs } from '../lib/dates';
 import { getForecastAssumption } from '../lib/forecasting';
 import { getThemePalette, type ThemePalette } from '../lib/themes';
 import { DailyLogsPanel } from './DailyLogsPanel';
@@ -111,6 +111,17 @@ export function OverviewView({
 
   const assumption = useMemo(() => getForecastAssumption(pad, analytics), [pad, analytics]);
 
+  const lastUpdatedMs = useMemo(() => {
+    const candidates: number[] = [];
+    const padMs = toTimestampMs(pad.updatedAt);
+    if (padMs !== null) candidates.push(padMs);
+    for (const log of logs) {
+      const logMs = toTimestampMs(log.updatedAt);
+      if (logMs !== null) candidates.push(logMs);
+    }
+    return candidates.length > 0 ? Math.max(...candidates) : null;
+  }, [pad.updatedAt, logs]);
+
   return (
     <div className="space-y-8">
       {/* Quiet unboxed project parameter metadata strip */}
@@ -134,6 +145,15 @@ export function OverviewView({
           <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900">
             {pad.name}
           </h1>
+          <div className="inline-flex items-center gap-1.5 text-xs text-slate-500 pt-0.5">
+            <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <span>
+              Last updated:{' '}
+              <strong className="font-mono font-medium text-slate-700">
+                {pad.isPreview ? 'Reference matrix' : lastUpdatedMs !== null ? formatLastUpdated(lastUpdatedMs) : '—'}
+              </strong>
+            </span>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-600">

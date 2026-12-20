@@ -536,6 +536,7 @@ export default function App() {
                 actualProgressPct: analytics.actualToDatePct,
                 plannedProgressPct: analytics.plannedToDatePct,
                 spi: analytics.spi,
+                updatedAt: new Date(),
               }
             : p
         )
@@ -627,6 +628,7 @@ export default function App() {
                 actualProgressPct: nextStats.actualToDatePct,
                 plannedProgressPct: nextStats.plannedToDatePct,
                 spi: nextStats.spi,
+                updatedAt: new Date(),
               }
             : p
         )
@@ -678,7 +680,7 @@ export default function App() {
         spi: recalculated.spi,
       };
       await updateWellPadParams(activePad.id, payload);
-      setPads((prev) => prev.map((p) => (p.id === activePad.id ? { ...p, ...payload } : p)));
+      setPads((prev) => prev.map((p) => (p.id === activePad.id ? { ...p, ...payload, updatedAt: new Date() } : p)));
       notify('Project parameters saved.');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to save parameters.', 'error');
@@ -807,8 +809,9 @@ export default function App() {
   const handleAddLog = async (input: { logDate: string; remark: string }) => {
     if (!isPadEditable) return;
     const created = await addDailyLog(activePad.id, activePad.ownerId, input);
+    const localEntry: DailyLog = { ...created, updatedAt: new Date() };
     setLogsByPad((prev) => {
-      const next = [...(prev[activePad.id] || []), created].sort((a, b) => {
+      const next = [...(prev[activePad.id] || []), localEntry].sort((a, b) => {
         if (a.logDate !== b.logDate) return b.logDate.localeCompare(a.logDate);
         return b.id.localeCompare(a.id);
       });
@@ -822,7 +825,9 @@ export default function App() {
     await updateDailyLog(activePad.id, logId, input);
     setLogsByPad((prev) => {
       const next = (prev[activePad.id] || [])
-        .map((l) => (l.id === logId ? { ...l, logDate: input.logDate, remark: input.remark } : l))
+        .map((l) =>
+          l.id === logId ? { ...l, logDate: input.logDate, remark: input.remark, updatedAt: new Date() } : l
+        )
         .sort((a, b) => {
           if (a.logDate !== b.logDate) return b.logDate.localeCompare(a.logDate);
           return b.id.localeCompare(a.id);

@@ -83,3 +83,38 @@ export function sanitizeId(raw: string): string {
     .replace(/^_+|_+$/g, '')
     .slice(0, 64) || `id_${Date.now()}`;
 }
+
+export function toTimestampMs(value: unknown): number | null {
+  if (!value) return null;
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string') {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof value === 'object') {
+    const v = value as { toDate?: () => Date; seconds?: number };
+    if (typeof v.toDate === 'function') {
+      const ms = v.toDate().getTime();
+      return Number.isFinite(ms) ? ms : null;
+    }
+    if (typeof v.seconds === 'number' && Number.isFinite(v.seconds)) {
+      return v.seconds * 1000;
+    }
+  }
+  return null;
+}
+
+export function formatLastUpdated(value: unknown): string {
+  const ms = toTimestampMs(value);
+  if (ms === null) return '—';
+  const dt = new Date(ms);
+  const datePart = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  const timePart = dt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+  return `${datePart}, ${timePart}`;
+}
