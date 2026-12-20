@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { formatCurrency, formatDisplayDate, formatFullDate, formatShortChartDate } from './dates';
+import { getForecastAssumption } from './forecasting';
 import type { ForecastMethod, PadAnalytics, WellPad } from '../types/wellpad';
 
 type RGB = [number, number, number];
@@ -126,7 +127,20 @@ function drawSCurveChart(
     doc.text(formatShortChartDate(series[lastIdx].date), toX(lastIdx), plotY + plotH + 4.5, { align: 'right' });
   }
 
-  // Reporting date & Plan Finish vertical lines
+  // Start date, Reporting date & Plan Finish vertical lines
+  const startIdx = series.findIndex((p) => p.date === pad.startDate);
+  if (startIdx >= 0) {
+    const sx = toX(startIdx);
+    doc.setDrawColor(...SLATE);
+    doc.setLineWidth(0.35);
+    doc.setLineDashPattern([1, 1.2], 0);
+    doc.line(sx, plotY, sx, plotY + plotH);
+    doc.setLineDashPattern([], 0);
+    doc.setFontSize(5.8);
+    doc.setTextColor(...SLATE);
+    doc.text('Start', sx + 1, plotY + plotH - 1.5);
+  }
+
   const repIdx = series.findIndex((p) => p.isReportingDate);
   if (repIdx >= 0) {
     const rx = toX(repIdx);
@@ -372,7 +386,7 @@ export function appendSinglePadPages(
     doc.setFontSize(7.5);
     doc.setTextColor(226, 232, 240);
     doc.text(
-      `Cut-off: ${formatFullDate(pad.reportingDate)}  |  Day ${analytics.elapsedDays} of ${analytics.totalPlannedDays}`,
+      `Start: ${formatDisplayDate(pad.startDate)}  |  Cut-off: ${formatDisplayDate(pad.reportingDate)}  |  Day ${analytics.elapsedDays} of ${analytics.totalPlannedDays}`,
       pageW - margin,
       15.2,
       { align: 'right' }
@@ -464,14 +478,25 @@ export function appendSinglePadPages(
       const kpiW = (contentW - kpiGap * 5) / 6;
       kpis.forEach((k, idx) => {
         const kx = margin + idx * (kpiW + kpiGap);
-        doc.setFillColor(255, 255, 255);
-        doc.setDrawColor(...LINE);
-        doc.setLineWidth(0.3);
+        const isPrognose = idx === 4;
+        const bg: RGB = isPrognose
+          ? analytics.activeForecast.onTrack
+            ? [236, 253, 245]
+            : [255, 251, 235]
+          : [255, 255, 255];
+        const border: RGB = isPrognose
+          ? analytics.activeForecast.onTrack
+            ? TEAL
+            : AMBER
+          : LINE;
+        doc.setFillColor(...bg);
+        doc.setDrawColor(...border);
+        doc.setLineWidth(isPrognose ? 0.65 : 0.3);
         doc.roundedRect(kx, y, kpiW, 18.5, 1.5, 1.5, 'FD');
 
-        doc.setFont('helvetica', 'normal');
+        doc.setFont('helvetica', isPrognose ? 'bold' : 'normal');
         doc.setFontSize(6.6);
-        doc.setTextColor(...MUTED);
+        doc.setTextColor(...(isPrognose ? k.color : MUTED));
         doc.text(k.label, kx + 3, y + 5);
 
         doc.setFont('helvetica', 'bold');
@@ -479,9 +504,9 @@ export function appendSinglePadPages(
         doc.setTextColor(...k.color);
         doc.text(k.value, kx + 3, y + 11.5);
 
-        doc.setFont('helvetica', 'normal');
+        doc.setFont('helvetica', isPrognose ? 'bold' : 'normal');
         doc.setFontSize(6.4);
-        doc.setTextColor(...SLATE);
+        doc.setTextColor(...(isPrognose ? k.color : SLATE));
         doc.text(k.sub, kx + 3, y + 15.8);
       });
       y += 23.5;
@@ -491,13 +516,57 @@ export function appendSinglePadPages(
       y = drawSectionHeader(
         doc,
         'S-Curve Progress & Automatic Prognose',
-        `Cumulative baseline plan, earned progress through ${formatFullDate(pad.reportingDate)}, and forecast curve (${analytics.activeForecast.label}).`,
+        `Start ${formatFullDate(pad.startDate)} · Baseline Finish ${formatFullDate(pad.endDate)} · Cut-off ${formatFullDate(pad.reportingDate)} · Model: ${analytics.activeForecast.label}.`,
         margin,
         y
       );
-      const curveH = Math.min(opts.includeForecastTable ? 82 : 108, Math.max(68, pageH - y - 24));
+      const curveH = Math.min(opts.includeForecastTable ? 72 : 98, Math.max(60, pageH - y - 38));
       drawSCurveChart(doc, analytics, pad, margin, y, contentW, curveH);
-      y += curveH + 5;
+      y += curveH + 3.5;
+
+      // Highlighted Prognose Finish & Assumption Callout
+      const assumption = getForecastAssumption(pad, analytics);
+      const boxBg: RGB = analytics.activeForecast.onTrack ? [236, 253, 245] : [255, 251, 235];
+      const boxBorder: RGB = analytics.activeForecast.onTrack ? TEAL : AMBER;
+      const slipDays = analytics.activeForecast.slipDays;
+      const slipLabel =
+        slipDays === null ? '—' : slipDays === 0 ? 'On baseline' : slipDays > 0 ? `+${slipDays}d behind plan` : `${slipDays}d ahead of plan`;
+      const finishStr = analytics.activeForecast.predictedFinishDate
+        ? formatFullDate(analytics.activeForecast.predictedFinishDate)
+        : '—';
+
+      doc.setFillColor(...boxBg);
+      doc.setDrawColor(...boxBorder);
+      doc.setLineWidth(0.5);
+      doc.roundedRect(margin, y, contentW, 12.5, 1.5, 1.5, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      doc.setTextColor(...boxBorder);
+      doc.text(`PROGNOSE FINISH (${analytics.activeForecast.shortLabel.toUpperCase()})`, margin + 3.5, y + 4.4);
+      doc.setFontSize(9.5);
+      doc.setTextColor(...INK);
+      doc.text(`${finishStr}  (${slipLabel})`, margin + 3.5, y + 9.4);
+
+      const rightX = margin + 96;
+      doc.setDrawColor(...LINE);
+      doc.setLineWidth(0.3);
+      doc.line(rightX - 4, y + 2, rightX - 4, y + 10.5);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.8);
+      doc.setTextColor(...INK);
+      doc.text(`Assumption: ${assumption.methodLabel} · ${assumption.rateBasis}`, rightX, y + 4.4, {
+        maxWidth: contentW - 100,
+      });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.5);
+      doc.setTextColor(...SLATE);
+      doc.text(assumption.assumptionText, rightX, y + 8.6, {
+        maxWidth: contentW - 100,
+      });
+
+      y += 16;
     }
 
     if (opts.includeForecastTable) {

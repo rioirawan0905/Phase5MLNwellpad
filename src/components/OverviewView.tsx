@@ -13,8 +13,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowRight, Calendar, TrendingDown, TrendingUp } from 'lucide-react';
+import { ArrowRight, Calendar, Info, TrendingDown, TrendingUp } from 'lucide-react';
 import { formatCurrency, formatDisplayDate, formatFullDate } from '../lib/dates';
+import { getForecastAssumption } from '../lib/forecasting';
 import { getThemePalette, type ThemePalette } from '../lib/themes';
 import type { ForecastMethod, PadAnalytics, WellPad } from '../types/wellpad';
 
@@ -91,6 +92,8 @@ export function OverviewView({
           ? `+${activeForecast.slipDays}d behind plan`
           : `${activeForecast.slipDays}d ahead of plan`;
 
+  const assumption = useMemo(() => getForecastAssumption(pad, analytics), [pad, analytics]);
+
   return (
     <div className="space-y-8">
       {/* Quiet unboxed project parameter metadata strip */}
@@ -116,8 +119,16 @@ export function OverviewView({
           </h1>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-slate-600">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-600">
           <Calendar className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>
+            Start: <strong className="font-mono font-medium text-slate-900">{formatFullDate(pad.startDate)}</strong>
+          </span>
+          <span aria-hidden="true" className="text-slate-300">|</span>
+          <span>
+            Plan Finish: <strong className="font-mono font-medium text-slate-900">{formatFullDate(pad.endDate)}</strong>
+          </span>
+          <span aria-hidden="true" className="text-slate-300">|</span>
           <span>
             Cut-off: <strong className="font-mono font-medium text-slate-900">{formatFullDate(pad.reportingDate)}</strong>
           </span>
@@ -172,12 +183,20 @@ export function OverviewView({
           <div className="text-xs text-slate-500 mt-1">{spiLabel}</div>
         </div>
 
-        <div className="p-5">
-          <div className="text-xs font-medium text-slate-500 mb-1.5">Prognose Finish</div>
-          <div className="font-mono text-xl font-semibold tabular-nums text-slate-900">
+        <div
+          className={`p-5 ${
+            activeForecast.onTrack
+              ? 'bg-emerald-50/70'
+              : 'bg-amber-50/80'
+          }`}
+        >
+          <div className={`text-xs font-semibold mb-1.5 ${activeForecast.onTrack ? 'text-emerald-800' : 'text-amber-800'}`}>
+            Prognose Finish
+          </div>
+          <div className={`font-mono text-xl font-bold tabular-nums ${activeForecast.onTrack ? 'text-emerald-950' : 'text-amber-950'}`}>
             {activeForecast.predictedFinishDate ? formatDisplayDate(activeForecast.predictedFinishDate) : '—'}
           </div>
-          <div className={`text-xs mt-1 tabular-nums ${activeForecast.onTrack ? 'text-emerald-700' : 'text-amber-700'}`}>
+          <div className={`text-xs font-medium mt-1 tabular-nums ${activeForecast.onTrack ? 'text-emerald-700' : 'text-amber-700'}`}>
             {slipText}
           </div>
         </div>
@@ -244,6 +263,52 @@ export function OverviewView({
                   {win.label}
                 </button>
               ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Highlighted Prognose Finish & Prediction Assumption Callout */}
+        <div
+          className={`mb-5 rounded-lg border px-4 py-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 ${
+            activeForecast.onTrack
+              ? 'bg-emerald-50/60 border-emerald-200'
+              : 'bg-amber-50/70 border-amber-200'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <div>
+              <div className={`text-[11px] font-semibold uppercase tracking-wide ${activeForecast.onTrack ? 'text-emerald-800' : 'text-amber-800'}`}>
+                Prognose Finish ({activeForecast.shortLabel})
+              </div>
+              <div className="flex items-baseline gap-2.5 mt-0.5">
+                <span className={`font-mono text-lg sm:text-xl font-bold tabular-nums ${activeForecast.onTrack ? 'text-emerald-950' : 'text-amber-950'}`}>
+                  {activeForecast.predictedFinishDate ? formatFullDate(activeForecast.predictedFinishDate) : '—'}
+                </span>
+                <span className={`font-mono text-xs font-semibold tabular-nums ${activeForecast.onTrack ? 'text-emerald-700' : 'text-amber-700'}`}>
+                  {slipText}
+                </span>
+              </div>
+            </div>
+            <div className="hidden sm:block h-8 w-px bg-slate-200" aria-hidden="true" />
+            <div className="text-xs text-slate-600 space-y-0.5">
+              <div>
+                Start: <span className="font-mono font-medium text-slate-900">{formatFullDate(pad.startDate)}</span>
+              </div>
+              <div>
+                Baseline Finish: <span className="font-mono font-medium text-slate-900">{formatFullDate(pad.endDate)}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-start gap-2 lg:max-w-[52%] text-xs text-slate-700">
+            <Info className={`w-4 h-4 shrink-0 mt-0.5 ${activeForecast.onTrack ? 'text-emerald-700' : 'text-amber-700'}`} />
+            <div className="space-y-0.5 leading-snug">
+              <div className="font-semibold text-slate-900">
+                Assumption: {assumption.methodLabel} · {assumption.rateBasis}
+              </div>
+              <div className="text-slate-600">
+                {assumption.assumptionText}
+              </div>
             </div>
           </div>
         </div>
@@ -315,6 +380,19 @@ export function OverviewView({
                   if (name === 'actualCum') return [`${num.toFixed(2)}%`, 'Actual Cumm.'];
                   if (name === 'forecastCum') return [`${num.toFixed(2)}%`, `Prognose (${activeForecast.shortLabel})`];
                   return [`${num.toFixed(2)}%`, String(name ?? '')];
+                }}
+              />
+              <ReferenceLine
+                x={chartSeries.find((p) => p.date === pad.startDate)?.label}
+                stroke="#64748b"
+                strokeWidth={1}
+                strokeDasharray="3 3"
+                label={{
+                  value: 'Start',
+                  position: 'insideBottomLeft',
+                  fill: '#475569',
+                  fontSize: 10.5,
+                  fontFamily: 'JetBrains Mono',
                 }}
               />
               <ReferenceLine

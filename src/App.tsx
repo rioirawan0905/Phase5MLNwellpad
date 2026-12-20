@@ -31,14 +31,16 @@ import {
   removePadEditor,
   reopenCompletedPad,
   saveActivityChangesBatch,
+  updateActivityInPad,
   updateWellPadParams,
   type CreateWellPadInput,
 } from './lib/firestoreService';
 import { computePadAnalytics } from './lib/forecasting';
-import { buildPreviewPadAndActivities, buildReferenceActivities, REFERENCE_WELL_PAD_BASE } from './lib/seedData';
+import { buildPreviewPadAndActivities, buildReferenceActivities, distributePlanEvenly, REFERENCE_WELL_PAD_BASE } from './lib/seedData';
 import { exportWellPadPdfReport } from './lib/pdfReport';
 import { OverviewView } from './components/OverviewView';
 import { DailyMatrixView } from './components/DailyMatrixView';
+import type { ActivityMetadataUpdate } from './components/EditActivityModal';
 import { AnalyticsView } from './components/AnalyticsView';
 import { ParametersView } from './components/ParametersView';
 import { PortfolioView } from './components/PortfolioView';
@@ -531,6 +533,74 @@ export default function App() {
       notify(`Added WBS ${created.code} ${created.name}.`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to add WBS activity.', 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleUpdateActivity = async (activityId: string, update: ActivityMetadataUpdate) => {
+    if (!isPadEditable) return;
+    const target = activeActivities.find((a) => a.id === activityId);
+    if (!target) return;
+
+    const nextPlanDays = update.redistributePlan
+      ? distributePlanEvenly(update.planStart, update.planFinish, update.weighting)
+      : undefined;
+
+    const updatedAct: WbsActivity = {
+      ...target,
+      code: update.code,
+      categoryCode: update.categoryCode,
+      categoryName: update.categoryName,
+      name: update.name,
+      planStart: update.planStart,
+      planFinish: update.planFinish,
+      durationDays: update.durationDays,
+      weighting: update.weighting,
+      ...(nextPlanDays !== undefined ? { planDays: nextPlanDays } : {}),
+    };
+
+    const nextList = activeActivities.map((a) => (a.id === activityId ? updatedAct : a));
+    const nextStats = computePadAnalytics(activePad, nextList);
+
+    setIsSaving(true);
+    try {
+      await updateActivityInPad(
+        activePad.id,
+        activityId,
+        {
+          code: update.code,
+          categoryCode: update.categoryCode,
+          categoryName: update.categoryName,
+          name: update.name,
+          planStart: update.planStart,
+          planFinish: update.planFinish,
+          durationDays: update.durationDays,
+          weighting: update.weighting,
+          ...(nextPlanDays !== undefined ? { planDays: nextPlanDays } : {}),
+        },
+        {
+          actualProgressPct: nextStats.actualToDatePct,
+          plannedProgressPct: nextStats.plannedToDatePct,
+          spi: nextStats.spi,
+        }
+      );
+      setActivitiesByPad((prev) => ({ ...prev, [activePad.id]: nextList }));
+      setPads((prev) =>
+        prev.map((p) =>
+          p.id === activePad.id
+            ? {
+                ...p,
+                actualProgressPct: nextStats.actualToDatePct,
+                plannedProgressPct: nextStats.plannedToDatePct,
+                spi: nextStats.spi,
+              }
+            : p
+        )
+      );
+      notify(`Updated WBS ${update.code} ${update.name}.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update WBS activity.', 'error');
     } finally {
       setIsSaving(false);
     }
@@ -1091,6 +1161,7 @@ export default function App() {
               onSaveChanges={() => void handleSaveMatrixChanges()}
               onNotify={notify}
               onAddActivity={handleAddActivity}
+              onUpdateActivity={handleUpdateActivity}
               onDeleteActivity={handleDeleteActivity}
               onRequireSignIn={() => void handleSignIn()}
             />

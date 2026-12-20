@@ -410,6 +410,51 @@ export async function addActivityToPad(
   return { id: actId, ...actPayload };
 }
 
+export async function updateActivityInPad(
+  padId: string,
+  activityId: string,
+  updates: {
+    code: string;
+    categoryCode: string;
+    categoryName: string;
+    name: string;
+    planStart: string;
+    planFinish: string;
+    durationDays: number;
+    weighting: number;
+    planDays?: Record<string, number>;
+  },
+  summary: { actualProgressPct: number; plannedProgressPct: number; spi: number }
+): Promise<void> {
+  const batch = writeBatch(db);
+  const payload: Record<string, unknown> = {
+    code: clampStr(updates.code, 16) || 'NEW',
+    categoryCode: clampStr(updates.categoryCode, 8) || '1',
+    categoryName: clampStr(updates.categoryName, 80) || 'GENERAL',
+    name: clampStr(updates.name, 120) || 'Activity',
+    planStart: updates.planStart,
+    planFinish: updates.planFinish,
+    durationDays: Math.round(clampNum(updates.durationDays, 1, 365, 1)),
+    weighting: clampNum(updates.weighting, 0, 100, 0),
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.planDays !== undefined) {
+    payload.planDays = sanitizeDayMap(updates.planDays);
+  }
+  batch.update(doc(db, 'wellPads', padId, 'activities', activityId), payload);
+  batch.update(doc(db, 'wellPads', padId), {
+    actualProgressPct: clampNum(summary.actualProgressPct, 0, 100, 0),
+    plannedProgressPct: clampNum(summary.plannedProgressPct, 0, 100, 0),
+    spi: clampNum(summary.spi, 0, 10, 0),
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `wellPads/${padId}/activities/${activityId}`);
+  }
+}
+
 export async function deleteActivityFromPad(
   padId: string,
   activityId: string,

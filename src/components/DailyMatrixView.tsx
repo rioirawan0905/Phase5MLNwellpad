@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, Copy, Download, Eraser, Plus, Save, Trash2, X } from 'lucide-react';
+import { Calendar, Copy, Download, Eraser, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
 import { diffDays, formatDisplayDate, formatFullDate, formatMatrixHeaderDate } from '../lib/dates';
 import { distributePlanEvenly } from '../lib/seedData';
 import { exportMatrixToCsv } from '../lib/csvExport';
-import type { PadAnalytics, WbsActivity, WellPad } from '../types/wellpad';
+import { EditActivityModal, type ActivityMetadataUpdate } from './EditActivityModal';
+import type { ActivityComputed, PadAnalytics, WbsActivity, WellPad } from '../types/wellpad';
 
 export interface MatrixCellPatch {
   activityId: string;
@@ -24,6 +25,7 @@ interface DailyMatrixViewProps {
   onSaveChanges: () => void;
   onNotify?: (message: string, tone?: 'ok' | 'error') => void;
   onAddActivity: (activity: Omit<WbsActivity, 'id' | 'ownerId' | 'wellPadId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  onUpdateActivity: (activityId: string, update: ActivityMetadataUpdate) => Promise<void>;
   onDeleteActivity: (activityId: string) => Promise<void>;
   onRequireSignIn: () => void;
 }
@@ -103,6 +105,7 @@ export function DailyMatrixView({
   onSaveChanges,
   onNotify,
   onAddActivity,
+  onUpdateActivity,
   onDeleteActivity,
   onRequireSignIn,
 }: DailyMatrixViewProps) {
@@ -123,6 +126,7 @@ export function DailyMatrixView({
   const isDraggingRef = useRef(false);
 
   const [showAddForm, setShowAddForm] = useState(false);
+  const [editingActivity, setEditingActivity] = useState<ActivityComputed | null>(null);
   const [newAct, setNewAct] = useState({
     categoryCode: '1',
     categoryName: 'WELL PAD PLATFORM',
@@ -615,7 +619,7 @@ export function DailyMatrixView({
               {pad.status === 'completed'
                 ? 'Pad completed (read-only)'
                 : isEditable
-                  ? 'Drag to select · Ctrl+C / Ctrl+V works 1:1 with Excel'
+                  ? 'Drag to select · Ctrl+C / Ctrl+V works 1:1 with Excel · Double-click WBS row info to edit'
                   : 'Select & copy with Ctrl+C · Sign in to paste or edit'}
             </span>
           </div>
@@ -888,28 +892,28 @@ export function DailyMatrixView({
           <table className="border-collapse text-[11px] tabular-nums w-max min-w-full">
             <thead className="sticky top-0 z-30 bg-slate-100 text-slate-700">
               <tr>
-                <th className="sticky left-0 z-40 bg-slate-100 border-b border-r border-slate-300 px-2 py-2.5 text-left font-semibold w-[44px] min-w-[44px]">
+                <th className="sticky left-0 z-40 bg-slate-100 border-b border-r border-slate-300 px-2 py-2.5 text-left font-semibold w-[44px] min-w-[44px] max-w-[44px] overflow-hidden">
                   No
                 </th>
-                <th className="sticky left-[44px] z-40 bg-slate-100 border-b border-r border-slate-300 px-2.5 py-2.5 text-left font-semibold w-[196px] min-w-[196px]">
+                <th className="sticky left-[44px] z-40 bg-slate-100 border-b border-r border-slate-300 px-2.5 py-2.5 text-left font-semibold w-[196px] min-w-[196px] max-w-[196px] overflow-hidden">
                   Activities
                 </th>
-                <th className="hidden md:table-cell sticky left-[240px] z-40 bg-slate-100 border-b border-r border-slate-300 px-2 py-2.5 text-center font-semibold w-[74px] min-w-[74px]">
+                <th className="hidden md:table-cell sticky left-[240px] z-40 bg-slate-100 border-b border-r border-slate-300 px-2 py-2.5 text-center font-semibold w-[74px] min-w-[74px] max-w-[74px] overflow-hidden">
                   Plan Start
                 </th>
-                <th className="hidden md:table-cell sticky left-[314px] z-40 bg-slate-100 border-b border-r border-slate-300 px-2 py-2.5 text-center font-semibold w-[74px] min-w-[74px]">
+                <th className="hidden md:table-cell sticky left-[314px] z-40 bg-slate-100 border-b border-r border-slate-300 px-2 py-2.5 text-center font-semibold w-[74px] min-w-[74px] max-w-[74px] overflow-hidden">
                   Plan Finish
                 </th>
-                <th className="hidden lg:table-cell sticky left-[388px] z-40 bg-slate-100 border-b border-r border-slate-300 px-1.5 py-2.5 text-center font-semibold w-[44px] min-w-[44px]">
+                <th className="hidden lg:table-cell sticky left-[388px] z-40 bg-slate-100 border-b border-r border-slate-300 px-1.5 py-2.5 text-center font-semibold w-[44px] min-w-[44px] max-w-[44px] overflow-hidden">
                   Dur
                 </th>
-                <th className="sticky left-[240px] md:left-[388px] lg:left-[432px] z-40 bg-slate-100 border-b border-r border-slate-300 px-1.5 py-2.5 text-right font-semibold w-[52px] min-w-[52px]">
+                <th className="sticky left-[240px] md:left-[388px] lg:left-[432px] z-40 bg-slate-100 border-b border-r border-slate-300 px-1.5 py-2.5 text-right font-semibold w-[52px] min-w-[52px] max-w-[52px] overflow-hidden">
                   Wt
                 </th>
-                <th className="sticky left-[292px] md:left-[440px] lg:left-[484px] z-40 bg-slate-100 border-b border-r border-slate-300 px-2 py-2.5 text-left font-semibold w-[64px] min-w-[64px]">
+                <th className="sticky left-[292px] md:left-[440px] lg:left-[484px] z-40 bg-slate-100 border-b border-r border-slate-300 px-2 py-2.5 text-left font-semibold w-[64px] min-w-[64px] max-w-[64px] overflow-hidden">
                   Metric
                 </th>
-                <th className="sticky left-[356px] md:left-[504px] lg:left-[548px] z-40 bg-slate-100 border-b border-r-2 border-slate-400 px-2 py-2.5 text-right font-semibold w-[62px] min-w-[62px]">
+                <th className="sticky left-[356px] md:left-[504px] lg:left-[548px] z-40 bg-slate-100 border-b border-r-2 border-slate-400 px-2 py-2.5 text-right font-semibold w-[62px] min-w-[62px] max-w-[62px] overflow-hidden shadow-[4px_0_6px_-2px_rgba(15,23,42,0.12)]">
                   Cumm %
                 </th>
 
@@ -956,6 +960,7 @@ export function DailyMatrixView({
                     setEditingCell(null);
                     gridFocusRef.current?.focus();
                   }}
+                  onEditActivity={(act) => setEditingActivity(act)}
                   onDeleteActivity={onDeleteActivity}
                 />
               ))}
@@ -1026,6 +1031,14 @@ export function DailyMatrixView({
           Double-click or press Enter to edit · Delete clears selected range
         </span>
       </div>
+
+      <EditActivityModal
+        activity={editingActivity}
+        categories={existingCategoryOptions}
+        isSaving={isSaving}
+        onClose={() => setEditingActivity(null)}
+        onSave={onUpdateActivity}
+      />
     </div>
   );
 }
@@ -1053,6 +1066,7 @@ interface CategoryBlockProps {
   onChangeDraft: (draft: string) => void;
   onCommitEdit: (moveDir?: 'down' | 'right' | 'left' | 'up') => void;
   onCancelEdit: () => void;
+  onEditActivity: (activity: ActivityComputed) => void;
   onDeleteActivity: (activityId: string) => Promise<void>;
 }
 
@@ -1072,27 +1086,28 @@ function CategoryBlock({
   onChangeDraft,
   onCommitEdit,
   onCancelEdit,
+  onEditActivity,
   onDeleteActivity,
 }: CategoryBlockProps) {
   return (
     <>
       <tr className="bg-amber-50 border-t border-b border-slate-300 font-semibold text-slate-900">
-        <td className="sticky left-0 z-20 bg-amber-50 border-r border-slate-300 px-2 py-2 font-mono">
+        <td className="sticky left-0 z-20 bg-amber-50 border-r border-slate-300 px-2 py-2 font-mono w-[44px] min-w-[44px] max-w-[44px] overflow-hidden">
           {category.categoryCode}
         </td>
-        <td className="sticky left-[44px] z-20 bg-amber-50 border-r border-slate-300 px-2.5 py-2 truncate max-w-[196px]">
+        <td className="sticky left-[44px] z-20 bg-amber-50 border-r border-slate-300 px-2.5 py-2 truncate w-[196px] min-w-[196px] max-w-[196px] overflow-hidden">
           {category.categoryName}
         </td>
-        <td className="hidden md:table-cell sticky left-[240px] z-20 bg-amber-50 border-r border-slate-300" />
-        <td className="hidden md:table-cell sticky left-[314px] z-20 bg-amber-50 border-r border-slate-300" />
-        <td className="hidden lg:table-cell sticky left-[388px] z-20 bg-amber-50 border-r border-slate-300" />
-        <td className="sticky left-[240px] md:left-[388px] lg:left-[432px] z-20 bg-amber-50 border-r border-slate-300 px-1.5 py-2 text-right font-mono">
+        <td className="hidden md:table-cell sticky left-[240px] z-20 bg-amber-50 border-r border-slate-300 w-[74px] min-w-[74px] max-w-[74px]" />
+        <td className="hidden md:table-cell sticky left-[314px] z-20 bg-amber-50 border-r border-slate-300 w-[74px] min-w-[74px] max-w-[74px]" />
+        <td className="hidden lg:table-cell sticky left-[388px] z-20 bg-amber-50 border-r border-slate-300 w-[44px] min-w-[44px] max-w-[44px]" />
+        <td className="sticky left-[240px] md:left-[388px] lg:left-[432px] z-20 bg-amber-50 border-r border-slate-300 px-1.5 py-2 text-right font-mono w-[52px] min-w-[52px] max-w-[52px] overflow-hidden">
           {category.weight.toFixed(0)}%
         </td>
-        <td className="sticky left-[292px] md:left-[440px] lg:left-[484px] z-20 bg-amber-50 border-r border-slate-300 px-2 py-2 text-slate-600 text-[10px]">
+        <td className="sticky left-[292px] md:left-[440px] lg:left-[484px] z-20 bg-amber-50 border-r border-slate-300 px-2 py-2 text-slate-600 text-[10px] w-[64px] min-w-[64px] max-w-[64px] overflow-hidden">
           Rollup
         </td>
-        <td className="sticky left-[356px] md:left-[504px] lg:left-[548px] z-20 bg-amber-50 border-r-2 border-slate-400 px-2 py-2 text-right font-mono text-slate-900">
+        <td className="sticky left-[356px] md:left-[504px] lg:left-[548px] z-20 bg-amber-50 border-r-2 border-slate-400 px-2 py-2 text-right font-mono text-slate-900 w-[62px] min-w-[62px] max-w-[62px] overflow-hidden shadow-[4px_0_6px_-2px_rgba(15,23,42,0.12)]">
           {category.categoryProgressPct.toFixed(2)}%
         </td>
         {dates.map((dt) => (
@@ -1131,6 +1146,7 @@ function CategoryBlock({
             onChangeDraft={onChangeDraft}
             onCommitEdit={onCommitEdit}
             onCancelEdit={onCancelEdit}
+            onEditActivity={onEditActivity}
             onDeleteActivity={onDeleteActivity}
           />
         );
@@ -1165,6 +1181,7 @@ interface ActivityRowPairProps {
   onChangeDraft: (draft: string) => void;
   onCommitEdit: (moveDir?: 'down' | 'right' | 'left' | 'up') => void;
   onCancelEdit: () => void;
+  onEditActivity: (activity: ActivityComputed) => void;
   onDeleteActivity: (activityId: string) => Promise<void>;
 }
 
@@ -1187,40 +1204,81 @@ function ActivityRowPair({
   onChangeDraft,
   onCommitEdit,
   onCancelEdit,
+  onEditActivity,
   onDeleteActivity,
 }: ActivityRowPairProps) {
   const renderSharedMetaCells = () => (
     <>
-      <td rowSpan={span} className="sticky left-0 z-10 bg-white border-b border-r border-slate-300 px-2 py-1.5 font-mono text-slate-600 align-middle">
+      <td
+        rowSpan={span}
+        onDoubleClick={() => isEditable && onEditActivity(act)}
+        title={isEditable ? 'Double-click to edit WBS row' : undefined}
+        className={`sticky left-0 z-20 bg-white border-b border-r border-slate-300 px-2 py-1.5 font-mono text-slate-600 align-middle w-[44px] min-w-[44px] max-w-[44px] overflow-hidden ${isEditable ? 'cursor-pointer' : ''}`}
+      >
         {act.code}.
       </td>
-      <td rowSpan={span} className="sticky left-[44px] z-10 bg-white border-b border-r border-slate-300 px-2.5 py-1.5 align-middle group">
-        <div className="flex items-center justify-between gap-1">
-          <span className="font-medium text-slate-900 truncate max-w-[155px]" title={act.name}>
+      <td
+        rowSpan={span}
+        onDoubleClick={() => isEditable && onEditActivity(act)}
+        className="sticky left-[44px] z-20 bg-white border-b border-r border-slate-300 px-2.5 py-1.5 align-middle group w-[196px] min-w-[196px] max-w-[196px] overflow-hidden"
+      >
+        <div className="flex items-center justify-between gap-1 w-full overflow-hidden">
+          <span className="font-medium text-slate-900 truncate" title={act.name}>
             {act.name}
           </span>
           {isEditable && (
-            <button
-              type="button"
-              onClick={() => void onDeleteActivity(act.id)}
-              aria-label={`Delete ${act.name}`}
-              className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-red-600 transition-opacity p-0.5 shrink-0"
-            >
-              <Trash2 className="w-3 h-3" />
-            </button>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onEditActivity(act)}
+                aria-label={`Edit ${act.name}`}
+                title="Edit WBS activity, dates & weight"
+                className="opacity-70 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 text-slate-400 hover:text-blue-700 transition-opacity p-0.5"
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void onDeleteActivity(act.id)}
+                aria-label={`Delete ${act.name}`}
+                title="Delete WBS activity"
+                className="opacity-70 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 text-slate-400 hover:text-red-600 transition-opacity p-0.5"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
           )}
         </div>
       </td>
-      <td rowSpan={span} className="hidden md:table-cell sticky left-[240px] z-10 bg-white border-b border-r border-slate-300 px-1.5 py-1.5 text-center font-mono text-[10px] text-slate-600 align-middle whitespace-nowrap">
+      <td
+        rowSpan={span}
+        onDoubleClick={() => isEditable && onEditActivity(act)}
+        title={isEditable ? 'Double-click to edit Plan Start' : undefined}
+        className={`hidden md:table-cell sticky left-[240px] z-20 bg-white border-b border-r border-slate-300 px-1.5 py-1.5 text-center font-mono text-[10px] text-slate-600 align-middle whitespace-nowrap w-[74px] min-w-[74px] max-w-[74px] overflow-hidden ${isEditable ? 'cursor-pointer hover:bg-slate-50' : ''}`}
+      >
         {formatDisplayDate(act.planStart)}
       </td>
-      <td rowSpan={span} className="hidden md:table-cell sticky left-[314px] z-10 bg-white border-b border-r border-slate-300 px-1.5 py-1.5 text-center font-mono text-[10px] text-slate-600 align-middle whitespace-nowrap">
+      <td
+        rowSpan={span}
+        onDoubleClick={() => isEditable && onEditActivity(act)}
+        title={isEditable ? 'Double-click to edit Plan Finish' : undefined}
+        className={`hidden md:table-cell sticky left-[314px] z-20 bg-white border-b border-r border-slate-300 px-1.5 py-1.5 text-center font-mono text-[10px] text-slate-600 align-middle whitespace-nowrap w-[74px] min-w-[74px] max-w-[74px] overflow-hidden ${isEditable ? 'cursor-pointer hover:bg-slate-50' : ''}`}
+      >
         {formatDisplayDate(act.planFinish)}
       </td>
-      <td rowSpan={span} className="hidden lg:table-cell sticky left-[388px] z-10 bg-white border-b border-r border-slate-300 px-1.5 py-1.5 text-center font-mono text-slate-700 align-middle">
+      <td
+        rowSpan={span}
+        onDoubleClick={() => isEditable && onEditActivity(act)}
+        className="hidden lg:table-cell sticky left-[388px] z-20 bg-white border-b border-r border-slate-300 px-1.5 py-1.5 text-center font-mono text-slate-700 align-middle w-[44px] min-w-[44px] max-w-[44px] overflow-hidden"
+      >
         {act.durationDays}
       </td>
-      <td rowSpan={span} className="sticky left-[240px] md:left-[388px] lg:left-[432px] z-10 bg-white border-b border-r border-slate-300 px-1.5 py-1.5 text-right font-mono font-medium text-slate-900 align-middle">
+      <td
+        rowSpan={span}
+        onDoubleClick={() => isEditable && onEditActivity(act)}
+        title={isEditable ? 'Double-click to edit Weight (Wt %)' : undefined}
+        className={`sticky left-[240px] md:left-[388px] lg:left-[432px] z-20 bg-white border-b border-r border-slate-300 px-1.5 py-1.5 text-right font-mono font-medium text-slate-900 align-middle w-[52px] min-w-[52px] max-w-[52px] overflow-hidden ${isEditable ? 'cursor-pointer hover:bg-slate-50' : ''}`}
+      >
         {act.weighting.toFixed(0)}%
       </td>
     </>
@@ -1323,10 +1381,10 @@ function ActivityRowPair({
       {showPlan && (
         <tr>
           {renderSharedMetaCells()}
-          <td className="sticky left-[292px] md:left-[440px] lg:left-[484px] z-10 bg-orange-50/70 border-b border-r border-slate-300 px-2 py-1 text-[10px] font-medium text-slate-700 whitespace-nowrap">
+          <td className="sticky left-[292px] md:left-[440px] lg:left-[484px] z-20 bg-orange-50 border-b border-r border-slate-300 px-2 py-1 text-[10px] font-medium text-slate-700 whitespace-nowrap w-[64px] min-w-[64px] max-w-[64px] overflow-hidden">
             % Plan
           </td>
-          <td className="sticky left-[356px] md:left-[504px] lg:left-[548px] z-10 bg-orange-50/70 border-b border-r-2 border-slate-400 px-2 py-1 text-right font-mono text-[10px] text-slate-800">
+          <td className="sticky left-[356px] md:left-[504px] lg:left-[548px] z-20 bg-orange-50 border-b border-r-2 border-slate-400 px-2 py-1 text-right font-mono text-[10px] text-slate-800 w-[62px] min-w-[62px] max-w-[62px] overflow-hidden shadow-[4px_0_6px_-2px_rgba(15,23,42,0.12)]">
             {act.planTotalPct.toFixed(1)}%
           </td>
           {renderDayCells('plan', planRowIdx)}
@@ -1336,10 +1394,10 @@ function ActivityRowPair({
       {showActual && (
         <tr>
           {!showPlan && renderSharedMetaCells()}
-          <td className="sticky left-[292px] md:left-[440px] lg:left-[484px] z-10 bg-white border-b border-r border-slate-300 px-2 py-1 text-[10px] font-medium text-teal-800 whitespace-nowrap">
+          <td className="sticky left-[292px] md:left-[440px] lg:left-[484px] z-20 bg-white border-b border-r border-slate-300 px-2 py-1 text-[10px] font-medium text-teal-800 whitespace-nowrap w-[64px] min-w-[64px] max-w-[64px] overflow-hidden">
             % Actual
           </td>
-          <td className="sticky left-[356px] md:left-[504px] lg:left-[548px] z-10 bg-white border-b border-r-2 border-slate-400 px-2 py-1 text-right font-mono text-[10px] font-medium text-teal-900">
+          <td className="sticky left-[356px] md:left-[504px] lg:left-[548px] z-20 bg-white border-b border-r-2 border-slate-400 px-2 py-1 text-right font-mono text-[10px] font-medium text-teal-900 w-[62px] min-w-[62px] max-w-[62px] overflow-hidden shadow-[4px_0_6px_-2px_rgba(15,23,42,0.12)]">
             {act.actualToDatePct.toFixed(1)}%
           </td>
           {renderDayCells('actual', actualRowIdx)}
@@ -1366,18 +1424,18 @@ function SummaryRow({
   isHighlighted?: boolean;
   isActualRow?: boolean;
 }) {
-  const rowBg = isActualRow ? 'bg-teal-50' : isHighlighted ? 'bg-blue-50/70' : 'bg-slate-100';
+  const rowBg = isActualRow ? 'bg-teal-50' : isHighlighted ? 'bg-blue-50' : 'bg-slate-100';
   return (
     <tr className={`${rowBg} border-b border-slate-300 font-semibold text-slate-900`}>
-      <td className={`sticky left-0 z-30 ${rowBg} border-r border-slate-300 px-2 py-1.5`} />
-      <td className={`sticky left-[44px] z-30 ${rowBg} border-r border-slate-300 px-2.5 py-1.5`} />
-      <td className={`hidden md:table-cell sticky left-[240px] z-30 ${rowBg} border-r border-slate-300`} />
-      <td className={`hidden md:table-cell sticky left-[314px] z-30 ${rowBg} border-r border-slate-300`} />
-      <td className={`hidden lg:table-cell sticky left-[388px] z-30 ${rowBg} border-r border-slate-300`} />
-      <td className={`sticky left-[240px] md:left-[388px] lg:left-[432px] z-30 ${rowBg} border-r border-slate-300 px-1.5 py-1.5 text-right`}>
+      <td className={`sticky left-0 z-30 ${rowBg} border-r border-slate-300 px-2 py-1.5 w-[44px] min-w-[44px] max-w-[44px]`} />
+      <td className={`sticky left-[44px] z-30 ${rowBg} border-r border-slate-300 px-2.5 py-1.5 w-[196px] min-w-[196px] max-w-[196px]`} />
+      <td className={`hidden md:table-cell sticky left-[240px] z-30 ${rowBg} border-r border-slate-300 w-[74px] min-w-[74px] max-w-[74px]`} />
+      <td className={`hidden md:table-cell sticky left-[314px] z-30 ${rowBg} border-r border-slate-300 w-[74px] min-w-[74px] max-w-[74px]`} />
+      <td className={`hidden lg:table-cell sticky left-[388px] z-30 ${rowBg} border-r border-slate-300 w-[44px] min-w-[44px] max-w-[44px]`} />
+      <td className={`sticky left-[240px] md:left-[388px] lg:left-[432px] z-30 ${rowBg} border-r border-slate-300 px-1.5 py-1.5 text-right w-[52px] min-w-[52px] max-w-[52px]`}>
         {weightLabel}
       </td>
-      <td className={`sticky left-[292px] md:left-[440px] lg:left-[484px] z-30 ${rowBg} border-r border-slate-300 px-2 py-1.5 whitespace-nowrap`} colSpan={2}>
+      <td className={`sticky left-[292px] md:left-[440px] lg:left-[484px] z-30 ${rowBg} border-r-2 border-slate-400 px-2 py-1.5 whitespace-nowrap w-[126px] min-w-[126px] max-w-[126px] overflow-hidden shadow-[4px_0_6px_-2px_rgba(15,23,42,0.12)]`} colSpan={2}>
         {label}
       </td>
       {dates.map((dt) => {

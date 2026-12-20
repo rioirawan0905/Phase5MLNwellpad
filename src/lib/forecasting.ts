@@ -1,4 +1,4 @@
-import { addDays, diffDays, formatShortChartDate, generateDateRange } from './dates';
+import { addDays, diffDays, formatFullDate, formatShortChartDate, generateDateRange } from './dates';
 import type {
   ActivityComputed,
   CategorySummary,
@@ -389,5 +389,67 @@ export function computePadAnalytics(pad: WellPad, rawActivities: WbsActivity[]):
     delayedCount,
     inProgressCount,
     notStartedCount,
+  };
+}
+
+export interface ForecastAssumptionSummary {
+  methodLabel: string;
+  remainingWorkPct: number;
+  estDaysFromCutoff: number | null;
+  rateBasis: string;
+  assumptionText: string;
+}
+
+export function getForecastAssumption(pad: WellPad, analytics: PadAnalytics): ForecastAssumptionSummary {
+  const { activeForecast, totalWeight, actualToDatePct, rolling14Rate, avgDailyRate, elapsedDays, spi } = analytics;
+  const targetTotal = totalWeight > 0 ? totalWeight : 100;
+  const remainingWorkPct = ROUND2(Math.max(0, targetTotal - actualToDatePct));
+  const estDaysFromCutoff =
+    activeForecast.predictedFinishDate !== null
+      ? Math.max(0, diffDays(pad.reportingDate, activeForecast.predictedFinishDate))
+      : null;
+
+  if (remainingWorkPct <= 0.01) {
+    return {
+      methodLabel: activeForecast.label,
+      remainingWorkPct: 0,
+      estDaysFromCutoff: 0,
+      rateBasis: '100% of planned scope earned',
+      assumptionText: `Scope complete as of ${formatFullDate(pad.reportingDate)}. No remaining projection required.`,
+    };
+  }
+
+  let rateBasis = '';
+  let assumptionText = '';
+
+  if (pad.forecastMethod === 'rolling14') {
+    if (rolling14Rate > 0.05) {
+      rateBasis = `Trailing 14-day avg rate (${rolling14Rate.toFixed(2)}%/d)`;
+    } else if (avgDailyRate > 0.05) {
+      rateBasis = `Fallback to elapsed avg (${avgDailyRate.toFixed(2)}%/d; 14d rate <= 0.05%/d)`;
+    } else {
+      rateBasis = `Fallback baseline rate (${activeForecast.dailyRate.toFixed(2)}%/d)`;
+    }
+    assumptionText = `Assumes remaining ${remainingWorkPct.toFixed(1)}% completes at ${activeForecast.dailyRate.toFixed(2)}%/d from cut-off ${formatFullDate(pad.reportingDate)} (${estDaysFromCutoff ?? '—'}d).`;
+  } else if (pad.forecastMethod === 'spi') {
+    const clampedSpi = spi > 0.1 ? Math.min(2.5, spi) : 1.0;
+    const clampNote = Math.abs(spi - clampedSpi) > 0.005 ? ` (clamped to ${clampedSpi.toFixed(2)})` : '';
+    rateBasis = `Baseline increments x SPI ${spi.toFixed(2)}${clampNote}; tail ${activeForecast.dailyRate.toFixed(2)}%/d`;
+    assumptionText = `Assumes remaining baseline increments scale by SPI ${clampedSpi.toFixed(2)} through ${formatFullDate(pad.endDate)}, then ${activeForecast.dailyRate.toFixed(2)}%/d past plan finish (${remainingWorkPct.toFixed(1)}% left).`;
+  } else {
+    if (avgDailyRate > 0.05) {
+      rateBasis = `Elapsed avg (${actualToDatePct.toFixed(1)}% / ${elapsedDays}d = ${avgDailyRate.toFixed(2)}%/d)`;
+    } else {
+      rateBasis = `Fallback baseline rate (${activeForecast.dailyRate.toFixed(2)}%/d)`;
+    }
+    assumptionText = `Assumes linear continuation of pace since ${formatFullDate(pad.startDate)} (${activeForecast.dailyRate.toFixed(2)}%/d) for remaining ${remainingWorkPct.toFixed(1)}%.`;
+  }
+
+  return {
+    methodLabel: activeForecast.label,
+    remainingWorkPct,
+    estDaysFromCutoff,
+    rateBasis,
+    assumptionText,
   };
 }
