@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { formatCurrency, formatDisplayDate, formatFullDate } from './dates';
+import { appendSinglePadPages } from './pdfReport';
 import type { PadAnalytics, WellPad } from '../types/wellpad';
 
 export interface PortfolioPadItem {
@@ -80,6 +81,8 @@ export interface PortfolioPdfOptions {
   includeComparisonChart?: boolean;
   includeLeaderboard?: boolean;
   includeCategoryHeatmap?: boolean;
+  includePadOverviews?: boolean;
+  includePadWbsDetails?: boolean;
   customTitle?: string;
   customSubtitle?: string;
 }
@@ -102,14 +105,17 @@ export function exportPortfolioPdfReport(
     includeComparisonChart: options.includeComparisonChart ?? true,
     includeLeaderboard: options.includeLeaderboard ?? true,
     includeCategoryHeatmap: options.includeCategoryHeatmap ?? true,
+    includePadOverviews: options.includePadOverviews ?? false,
+    includePadWbsDetails: options.includePadWbsDetails ?? false,
     customTitle: (options.customTitle || '').trim() || 'Well Pad Portfolio Performance Comparison',
     customSubtitle: (options.customSubtitle || '').trim(),
   };
 
-  if (
-    items.length === 0 ||
-    (!opts.includeKpis && !opts.includeComparisonChart && !opts.includeLeaderboard && !opts.includeCategoryHeatmap)
-  ) {
+  const hasPortfolioSection =
+    opts.includeKpis || opts.includeComparisonChart || opts.includeLeaderboard || opts.includeCategoryHeatmap;
+  const hasPadPages = opts.includePadOverviews || opts.includePadWbsDetails;
+
+  if (items.length === 0 || (!hasPortfolioSection && !hasPadPages)) {
     return;
   }
 
@@ -128,34 +134,36 @@ export function exportPortfolioPdfReport(
   const LINE: [number, number, number] = [226, 232, 240];
   const MUTED: [number, number, number] = [100, 116, 139];
 
-  // Header band
-  doc.setFillColor(...INK);
-  doc.rect(0, 0, pageW, 20, 'F');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.setTextColor(255, 255, 255);
-  doc.text(opts.customTitle, margin, 9.5);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
-  doc.setTextColor(203, 213, 225);
-  const subParts = [
-    opts.customSubtitle || null,
-    `${items.length} well pad${items.length === 1 ? '' : 's'} compared`,
-    summary.weightedLabel,
-    `${summary.totalWells} planned wells`,
-    `${formatCurrency(summary.totalBudget)} total budget`,
-  ].filter(Boolean);
-  doc.text(subParts.join('  ·  '), margin, 15.2);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.setTextColor(251, 191, 36);
-  doc.text('MLN PHASE 5 WELLPADS MONITORING', pageW - margin, 9.2, { align: 'right' });
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.5);
-  doc.setTextColor(226, 232, 240);
-  doc.text(`Generated ${formatFullDate(new Date().toISOString().slice(0, 10))}`, pageW - margin, 15.2, { align: 'right' });
-
   let y = 26;
+
+  if (hasPortfolioSection) {
+    // Header band
+    doc.setFillColor(...INK);
+    doc.rect(0, 0, pageW, 20, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(255, 255, 255);
+    doc.text(opts.customTitle, margin, 9.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(203, 213, 225);
+    const subParts = [
+      opts.customSubtitle || null,
+      `${items.length} well pad${items.length === 1 ? '' : 's'} compared`,
+      summary.weightedLabel,
+      `${summary.totalWells} planned wells`,
+      `${formatCurrency(summary.totalBudget)} total budget`,
+    ].filter(Boolean);
+    doc.text(subParts.join('  ·  '), margin, 15.2);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(251, 191, 36);
+    doc.text('MLN PHASE 5 WELLPADS MONITORING', pageW - margin, 9.2, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(226, 232, 240);
+    doc.text(`Generated ${formatFullDate(new Date().toISOString().slice(0, 10))}`, pageW - margin, 15.2, { align: 'right' });
+  }
 
   // KPI band
   if (opts.includeKpis) {
@@ -396,8 +404,37 @@ export function exportPortfolioPdfReport(
     }
   }
 
+  // Append per-pad Overview & S-Curve (and optional WBS diagnostics) pages
+  if (hasPadPages) {
+    let anyPageWritten = hasPortfolioSection;
+    items.forEach(({ pad, analytics }) => {
+      const added = appendSinglePadPages(
+        doc,
+        pad,
+        analytics,
+        {
+          includeParameters: opts.includePadOverviews,
+          includeKpis: opts.includePadOverviews,
+          includeSCurve: opts.includePadOverviews,
+          includeForecastTable: opts.includePadOverviews,
+          includeNotes: opts.includePadOverviews,
+          includeCategoryTable: opts.includePadWbsDetails,
+          includeDailyBars: opts.includePadWbsDetails,
+          includeWatchlist: opts.includePadWbsDetails,
+          includeActivityRegister: false,
+          customSubtitle: opts.customSubtitle,
+        },
+        anyPageWritten
+      );
+      if (added) anyPageWritten = true;
+    });
+  }
+
   // Footer
   const totalPages = doc.getNumberOfPages();
+  const footerTitle = hasPortfolioSection
+    ? 'MLN Phase 5 Wellpads Monitoring — Portfolio Summary Report'
+    : 'MLN Phase 5 Wellpads Monitoring — Selected Well Pads Report';
   for (let i = 1; i <= totalPages; i++) {
     doc.setPage(i);
     doc.setDrawColor(...LINE);
@@ -406,7 +443,7 @@ export function exportPortfolioPdfReport(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.8);
     doc.setTextColor(...MUTED);
-    doc.text('MLN Phase 5 Wellpads Monitoring — Portfolio Summary Report', margin, pageH - 6);
+    doc.text(footerTitle, margin, pageH - 6);
     doc.text(`Page ${i} of ${totalPages}`, pageW - margin, pageH - 6, { align: 'right' });
   }
 

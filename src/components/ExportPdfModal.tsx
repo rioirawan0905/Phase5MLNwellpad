@@ -42,6 +42,8 @@ const PORTFOLIO_SECTIONS: { key: keyof Omit<PortfolioPdfOptions, 'customTitle' |
   { key: 'includeComparisonChart', label: 'Actual vs. Plan Bar Chart', desc: 'Side-by-side comparison chart with direct data labels' },
   { key: 'includeLeaderboard', label: 'Pad Performance Leaderboard', desc: 'All metrics, forecast dates, slip days & budgets' },
   { key: 'includeCategoryHeatmap', label: 'WBS Category Completion Heatmap', desc: 'Cross-pad completion % matrix by construction phase' },
+  { key: 'includePadOverviews', label: 'Selected Pad Overview & S-Curve', desc: 'Adds parameters, KPIs, S-curve & forecast page per pad' },
+  { key: 'includePadWbsDetails', label: 'Selected Pad WBS Diagnostics', desc: 'Adds category table, daily output bars & watchlist per pad' },
 ];
 
 export function ExportPdfModal(props: ExportPdfModalProps) {
@@ -67,19 +69,22 @@ export function ExportPdfModal(props: ExportPdfModalProps) {
     includeComparisonChart: true,
     includeLeaderboard: true,
     includeCategoryHeatmap: true,
+    includePadOverviews: true,
+    includePadWbsDetails: false,
     customTitle: 'Well Pad Portfolio Performance Comparison',
     customSubtitle: '',
   });
   const [selectedPadIds, setSelectedPadIds] = useState<Set<string>>(new Set());
   const [weightMode, setWeightMode] = useState<'equal' | 'budget'>('equal');
 
+  const portfolioDefaultIdsKey = props.mode === 'portfolio' ? props.defaultSelectedIds.join('|') : '';
+  const portfolioDefaultWeight = props.mode === 'portfolio' ? props.defaultWeightMode : 'equal';
+
   useEffect(() => {
-    if (!open) return;
-    if (props.mode === 'portfolio') {
-      setSelectedPadIds(new Set(props.defaultSelectedIds));
-      setWeightMode(props.defaultWeightMode);
-    }
-  }, [open, props.mode === 'portfolio' ? props.defaultSelectedIds.join('|') : '', props.mode === 'portfolio' ? props.defaultWeightMode : '']);
+    if (!open || props.mode !== 'portfolio') return;
+    setSelectedPadIds(new Set(props.defaultSelectedIds));
+    setWeightMode(portfolioDefaultWeight);
+  }, [open, props.mode, portfolioDefaultIdsKey, portfolioDefaultWeight]);
 
   useEffect(() => {
     if (!open) return;

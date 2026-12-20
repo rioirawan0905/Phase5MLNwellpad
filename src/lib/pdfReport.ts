@@ -299,11 +299,13 @@ export interface SinglePadPdfOptions {
   customSubtitle?: string;
 }
 
-export function exportWellPadPdfReport(
+export function appendSinglePadPages(
+  doc: jsPDF,
   pad: WellPad,
   analytics: PadAnalytics,
-  options: SinglePadPdfOptions = {}
-): void {
+  options: SinglePadPdfOptions = {},
+  startOnNewPage = false
+): boolean {
   const opts = {
     includeParameters: options.includeParameters ?? true,
     includeKpis: options.includeKpis ?? true,
@@ -327,14 +329,12 @@ export function exportWellPadPdfReport(
   const hasPage3 = opts.includeActivityRegister;
 
   if (!hasPage1 && !hasPage2 && !hasPage3) {
-    return;
+    return false;
   }
 
-  const doc = new jsPDF({
-    orientation: 'landscape',
-    unit: 'mm',
-    format: 'a4',
-  });
+  if (startOnNewPage) {
+    doc.addPage();
+  }
 
   const pageW = doc.internal.pageSize.getWidth();  // 297
   const pageH = doc.internal.pageSize.getHeight(); // 210
@@ -797,6 +797,27 @@ export function exportWellPadPdfReport(
       },
     });
   }
+
+  return true;
+}
+
+export function exportWellPadPdfReport(
+  pad: WellPad,
+  analytics: PadAnalytics,
+  options: SinglePadPdfOptions = {}
+): void {
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const added = appendSinglePadPages(doc, pad, analytics, options, false);
+  if (!added) return;
+
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const margin = 12;
 
   // Stamp running header/footer page numbers across every page
   const totalPages = doc.getNumberOfPages();
