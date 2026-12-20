@@ -19,19 +19,23 @@ import {
 import { auth, googleProvider } from './lib/firebase';
 import {
   addActivityToPad,
+  addDailyLog,
   addPadEditor,
   checkIsPadEditor,
   createWellPadWithActivities,
   deleteActivityFromPad,
+  deleteDailyLog,
   deleteWellPadWithActivities,
   listPadActivities,
   listPadEditors,
+  listPadLogs,
   listPublicPadActivities,
   listPublicWellPads,
   removePadEditor,
   reopenCompletedPad,
   saveActivityChangesBatch,
   updateActivityInPad,
+  updateDailyLog,
   updateWellPadParams,
   type CreateWellPadInput,
 } from './lib/firestoreService';
@@ -54,7 +58,7 @@ import {
   THEMES,
   type ThemeId,
 } from './lib/themes';
-import type { AppView, ForecastMethod, PadEditor, WbsActivity, WellPad } from './types/wellpad';
+import type { AppView, DailyLog, ForecastMethod, PadEditor, WbsActivity, WellPad } from './types/wellpad';
 
 const NAV_ITEMS: { id: AppView; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'portfolio', label: 'Portfolio Compare', icon: Layers },
@@ -88,6 +92,8 @@ export default function App() {
   const [loadingPads, setLoadingPads] = useState(false);
   const [loadingActivities, setLoadingActivities] = useState(false);
   const [loadingEditors, setLoadingEditors] = useState(false);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [logsByPad, setLogsByPad] = useState<Record<string, DailyLog[]>>({});
   const [editorPadIds, setEditorPadIds] = useState<Set<string>>(new Set());
   const [editorsByPad, setEditorsByPad] = useState<Record<string, PadEditor[]>>({});
   const [isSaving, setIsSaving] = useState(false);
@@ -249,6 +255,33 @@ export default function App() {
     (isPadOwner || isPadEditor) && activePad.status !== 'completed'
   );
   const cloudPads = useMemo(() => pads.filter((p) => !p.isPreview), [pads]);
+
+  // Load public daily log remarks when a cloud pad is active
+  useEffect(() => {
+    if (activePad.isPreview) return;
+    if (logsByPad[activePad.id] !== undefined) return;
+
+    let cancelled = false;
+    setLoadingLogs(true);
+    listPadLogs(activePad.id)
+      .then((entries) => {
+        if (!cancelled) {
+          setLogsByPad((prev) => ({ ...prev, [activePad.id]: entries }));
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          notify(err instanceof Error ? err.message : 'Unable to load daily log remarks.', 'error');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingLogs(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activePad.id, activePad.isPreview, logsByPad, notify]);
 
   // Check approved-editor access on pads owned by other users
   useEffect(() => {
@@ -710,7 +743,12 @@ export default function App() {
         : await listPadEditors(targetPad.id);
       const editorIds = existingEditors.map((e) => e.id);
 
-      await deleteWellPadWithActivities(targetPad.id, activityIds, editorIds);
+      const existingLogs = logsByPad[targetPad.id]
+        ? logsByPad[targetPad.id]
+        : await listPadLogs(targetPad.id);
+      const logIds = existingLogs.map((l) => l.id);
+
+      await deleteWellPadWithActivities(targetPad.id, activityIds, editorIds, logIds);
       const remaining = pads.filter((p) => p.id !== targetPad.id);
       setPads(remaining);
       setActivitiesByPad((prev) => {
@@ -719,6 +757,11 @@ export default function App() {
         return next;
       });
       setEditorsByPad((prev) => {
+        const next = { ...prev };
+        delete next[targetPad.id];
+        return next;
+      });
+      setLogsByPad((prev) => {
         const next = { ...prev };
         delete next[targetPad.id];
         return next;
@@ -759,6 +802,44 @@ export default function App() {
       [activePad.id]: (prev[activePad.id] || []).filter((e) => e.id !== editorKey),
     }));
     notify('Removed editor access.');
+  };
+
+  const handleAddLog = async (input: { logDate: string; remark: string }) => {
+    if (!isPadEditable) return;
+    const created = await addDailyLog(activePad.id, activePad.ownerId, input);
+    setLogsByPad((prev) => {
+      const next = [...(prev[activePad.id] || []), created].sort((a, b) => {
+        if (a.logDate !== b.logDate) return b.logDate.localeCompare(a.logDate);
+        return b.id.localeCompare(a.id);
+      });
+      return { ...prev, [activePad.id]: next };
+    });
+    notify(`Saved daily log for ${input.logDate}.`);
+  };
+
+  const handleUpdateLog = async (logId: string, input: { logDate: string; remark: string }) => {
+    if (!isPadEditable) return;
+    await updateDailyLog(activePad.id, logId, input);
+    setLogsByPad((prev) => {
+      const next = (prev[activePad.id] || [])
+        .map((l) => (l.id === logId ? { ...l, logDate: input.logDate, remark: input.remark } : l))
+        .sort((a, b) => {
+          if (a.logDate !== b.logDate) return b.logDate.localeCompare(a.logDate);
+          return b.id.localeCompare(a.id);
+        });
+      return { ...prev, [activePad.id]: next };
+    });
+    notify('Updated daily log remark.');
+  };
+
+  const handleDeleteLog = async (logId: string) => {
+    if (!isPadEditable) return;
+    await deleteDailyLog(activePad.id, logId);
+    setLogsByPad((prev) => ({
+      ...prev,
+      [activePad.id]: (prev[activePad.id] || []).filter((l) => l.id !== logId),
+    }));
+    notify('Deleted daily log remark.');
   };
 
   const handleSelectPad = (padId: string) => {
@@ -1141,6 +1222,14 @@ export default function App() {
               pad={activePad}
               analytics={analytics}
               theme={activeTheme}
+              logs={logsByPad[activePad.id] || []}
+              loadingLogs={loadingLogs}
+              isEditable={isPadEditable}
+              isSignedIn={Boolean(user)}
+              onAddLog={handleAddLog}
+              onUpdateLog={handleUpdateLog}
+              onDeleteLog={handleDeleteLog}
+              onRequireSignIn={() => void handleSignIn()}
               onChangeForecastMethod={(m) => void handleChangeForecastMethod(m)}
               onNavigateToMatrix={(cat) => {
                 setMatrixCategoryFilter(cat || 'all');

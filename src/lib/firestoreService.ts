@@ -14,7 +14,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { sanitizeId } from './dates';
-import type { ForecastMethod, PadEditor, WbsActivity, WellPad, WellPadStatus } from '../types/wellpad';
+import type { DailyLog, ForecastMethod, PadEditor, WbsActivity, WellPad, WellPadStatus } from '../types/wellpad';
 
 function clampStr(val: string | undefined, max: number): string {
   return (val || '').trim().slice(0, max);
@@ -476,10 +476,105 @@ export async function deleteActivityFromPad(
   }
 }
 
+export async function listPadLogs(padId: string): Promise<DailyLog[]> {
+  const path = `wellPads/${padId}/logs`;
+  try {
+    const q = query(collection(db, 'wellPads', padId, 'logs'), limit(200));
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DailyLog, 'id'>) }));
+    return items.sort((a, b) => {
+      if (a.logDate !== b.logDate) return b.logDate.localeCompare(a.logDate);
+      return b.id.localeCompare(a.id);
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export async function addDailyLog(
+  padId: string,
+  padOwnerId: string,
+  input: { logDate: string; remark: string }
+): Promise<DailyLog> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('You must be signed in to add daily logs.');
+
+  const remark = clampStr(input.remark, 1500);
+  if (!remark) throw new Error('Remark text cannot be empty.');
+  const logDate = /^\d{4}-\d{2}-\d{2}$/.test(input.logDate)
+    ? input.logDate
+    : new Date().toISOString().slice(0, 10);
+
+  const logId = `log_${logDate.replace(/-/g, '')}_${Date.now().toString(36)}`;
+  const path = `wellPads/${padId}/logs/${logId}`;
+  const authorName = clampStr(user.displayName || '', 60);
+
+  const payload: Record<string, unknown> = {
+    ownerId: padOwnerId,
+    wellPadId: padId,
+    logDate,
+    remark,
+    authorUid: user.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (authorName) payload.authorName = authorName;
+
+  try {
+    await setDoc(doc(db, 'wellPads', padId, 'logs', logId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    id: logId,
+    ownerId: padOwnerId,
+    wellPadId: padId,
+    logDate,
+    remark,
+    authorUid: user.uid,
+    ...(authorName ? { authorName } : {}),
+  };
+}
+
+export async function updateDailyLog(
+  padId: string,
+  logId: string,
+  input: { logDate: string; remark: string }
+): Promise<void> {
+  const remark = clampStr(input.remark, 1500);
+  if (!remark) throw new Error('Remark text cannot be empty.');
+  const logDate = /^\d{4}-\d{2}-\d{2}$/.test(input.logDate)
+    ? input.logDate
+    : new Date().toISOString().slice(0, 10);
+
+  const path = `wellPads/${padId}/logs/${logId}`;
+  try {
+    await updateDoc(doc(db, 'wellPads', padId, 'logs', logId), {
+      logDate,
+      remark,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteDailyLog(padId: string, logId: string): Promise<void> {
+  const path = `wellPads/${padId}/logs/${logId}`;
+  try {
+    await deleteDoc(doc(db, 'wellPads', padId, 'logs', logId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function deleteWellPadWithActivities(
   padId: string,
   activityIds: string[],
-  editorIds: string[] = []
+  editorIds: string[] = [],
+  logIds: string[] = []
 ): Promise<void> {
   const batch = writeBatch(db);
   activityIds.forEach((aid) => {
@@ -487,6 +582,9 @@ export async function deleteWellPadWithActivities(
   });
   editorIds.forEach((eid) => {
     batch.delete(doc(db, 'wellPads', padId, 'editors', eid));
+  });
+  logIds.forEach((lid) => {
+    batch.delete(doc(db, 'wellPads', padId, 'logs', lid));
   });
   batch.delete(doc(db, 'wellPads', padId));
   try {

@@ -285,6 +285,67 @@
         "addedBy",
         "createdAt"
       ]
+    },
+    "DailyLog": {
+      "title": "DailyLog",
+      "description": "Free-text daily field remark logged with an ISO date under a well pad. Publicly readable without PII emails; writable by owner or approved editors while open.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owning user matching parent well pad."
+        },
+        "wellPadId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent well pad document ID."
+        },
+        "logDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10,
+          "description": "Date this remark applies to (YYYY-MM-DD)."
+        },
+        "remark": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500,
+          "description": "Free-text daily operational remark or site update."
+        },
+        "authorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the authenticated user who created this log entry."
+        },
+        "authorName": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Optional display name of the author (no email PII stored)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "wellPadId",
+        "logDate",
+        "remark",
+        "authorUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -299,6 +360,10 @@
     "/wellPads/{wellPadId}/editors/{editorKey}": {
       "schema": { "$ref": "#/entities/PadEditor" },
       "description": "Private PII-isolated approved editors subcollection. Owner manages and lists; individual verified users may only read their own grant key."
+    },
+    "/wellPads/{wellPadId}/logs/{logId}": {
+      "schema": { "$ref": "#/entities/DailyLog" },
+      "description": "Publicly readable daily log remarks under each well pad, writable by owner or approved editors while the pad is open."
     }
   }
 }

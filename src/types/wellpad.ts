@@ -41,6 +41,18 @@ export interface PadEditor {
   createdAt?: unknown;
 }
 
+export interface DailyLog {
+  id: string;
+  ownerId: string;
+  wellPadId: string;
+  logDate: string; // YYYY-MM-DD
+  remark: string;
+  authorUid: string;
+  authorName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface WbsActivity {
   id: string;
   ownerId: string;

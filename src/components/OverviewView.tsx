@@ -17,12 +17,21 @@ import { ArrowRight, Calendar, Info, TrendingDown, TrendingUp } from 'lucide-rea
 import { formatCurrency, formatDisplayDate, formatFullDate } from '../lib/dates';
 import { getForecastAssumption } from '../lib/forecasting';
 import { getThemePalette, type ThemePalette } from '../lib/themes';
-import type { ForecastMethod, PadAnalytics, WellPad } from '../types/wellpad';
+import { DailyLogsPanel } from './DailyLogsPanel';
+import type { DailyLog, ForecastMethod, PadAnalytics, WellPad } from '../types/wellpad';
 
 interface OverviewViewProps {
   pad: WellPad;
   analytics: PadAnalytics;
   theme?: ThemePalette;
+  logs?: DailyLog[];
+  loadingLogs?: boolean;
+  isEditable?: boolean;
+  isSignedIn?: boolean;
+  onAddLog?: (input: { logDate: string; remark: string }) => Promise<void>;
+  onUpdateLog?: (logId: string, input: { logDate: string; remark: string }) => Promise<void>;
+  onDeleteLog?: (logId: string) => Promise<void>;
+  onRequireSignIn?: () => void;
   onChangeForecastMethod: (method: ForecastMethod) => void;
   onNavigateToMatrix: (categoryCode?: string) => void;
   onNavigateToAnalytics: () => void;
@@ -34,6 +43,14 @@ export function OverviewView({
   pad,
   analytics,
   theme,
+  logs = [],
+  loadingLogs = false,
+  isEditable = false,
+  isSignedIn = false,
+  onAddLog,
+  onUpdateLog,
+  onDeleteLog,
+  onRequireSignIn,
   onChangeForecastMethod,
   onNavigateToMatrix,
   onNavigateToAnalytics,
@@ -555,6 +572,21 @@ export function OverviewView({
           })}
         </div>
       </section>
+
+      {/* Daily Log Remarks */}
+      <DailyLogsPanel
+        padCode={pad.code}
+        defaultDate={pad.reportingDate}
+        isPreview={Boolean(pad.isPreview)}
+        isEditable={isEditable}
+        isSignedIn={isSignedIn}
+        logs={logs}
+        loading={loadingLogs}
+        onAddLog={onAddLog || (async () => {})}
+        onUpdateLog={onUpdateLog || (async () => {})}
+        onDeleteLog={onDeleteLog || (async () => {})}
+        onRequireSignIn={onRequireSignIn || (() => {})}
+      />
 
       {/* Secondary Balanced 2-Column Row: Daily Output Bars + WBS Category Progress */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">

@@ -174,6 +174,29 @@ service cloud.firestore {
         && data.keys().hasOnly(['ownerId', 'wellPadId', 'email', 'label', 'role', 'addedBy', 'createdAt']);
     }
 
+    function isValidDailyLog(data, expectedPadId) {
+      return data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.wellPadId is string
+        && data.wellPadId == expectedPadId
+        && isValidId(data.wellPadId)
+        && isIsoDate(data.logDate)
+        && data.remark is string && data.remark.size() >= 1 && data.remark.size() <= 1500
+        && data.authorUid is string && isValidId(data.authorUid)
+        && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 60))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyLogCreateKeys(data) {
+      return data.keys().hasAll([
+          'ownerId', 'wellPadId', 'logDate', 'remark', 'authorUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'wellPadId', 'logDate', 'remark', 'authorUid', 'authorName', 'createdAt', 'updatedAt'
+        ]);
+    }
+
     // ---- Well Pads Collection ----
     match /wellPads/{wellPadId} {
       allow get: if isValidId(wellPadId)
@@ -307,6 +330,49 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(wellPadId)
           && isValidId(activityId)
+          && (
+            (isOwnerOrEditor(wellPadId) && isPadOpen(wellPadId))
+            || (isOwnerOfPad(wellPadId) && !existsAfter(/databases/$(database)/documents/wellPads/$(wellPadId)))
+          );
+      }
+
+      // ---- Daily Log Remarks Subcollection ----
+      match /logs/{logId} {
+        allow get: if isValidId(wellPadId)
+          && isValidId(logId)
+          && exists(/databases/$(database)/documents/wellPads/$(wellPadId));
+
+        allow list: if request.query.limit <= 200
+          && exists(/databases/$(database)/documents/wellPads/$(wellPadId));
+
+        allow create: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(logId)
+          && isValidDailyLogCreateKeys(incoming())
+          && isValidDailyLog(incoming(), wellPadId)
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isOwnerOrEditorAfter(wellPadId)
+          && incoming().ownerId == getAfter(/databases/$(database)/documents/wellPads/$(wellPadId)).data.ownerId
+          && getAfter(/databases/$(database)/documents/wellPads/$(wellPadId)).data.status != 'completed';
+
+        allow update: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(logId)
+          && isValidDailyLog(incoming(), wellPadId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().wellPadId == existing().wellPadId
+          && incoming().authorUid == existing().authorUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isOwnerOrEditor(wellPadId)
+          && isPadOpen(wellPadId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['logDate', 'remark', 'updatedAt']);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(logId)
           && (
             (isOwnerOrEditor(wellPadId) && isPadOpen(wellPadId))
             || (isOwnerOfPad(wellPadId) && !existsAfter(/databases/$(database)/documents/wellPads/$(wellPadId)))
