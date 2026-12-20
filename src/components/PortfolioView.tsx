@@ -4,6 +4,7 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  LabelList,
   Line,
   LineChart,
   ReferenceLine,
@@ -15,11 +16,14 @@ import {
 import { ArrowDown, ArrowUp, ArrowUpDown, Download, FileDown } from 'lucide-react';
 import { formatCurrency, formatDisplayDate, formatFullDate, formatShortChartDate, generateDateRange } from '../lib/dates';
 import { exportPortfolioPdfReport, exportPortfolioToCsv, type PortfolioPadItem } from '../lib/portfolioExport';
+import { getThemePalette, type ThemePalette } from '../lib/themes';
+import { ExportPdfModal } from './ExportPdfModal';
 import type { WellPadStatus } from '../types/wellpad';
 
 interface PortfolioViewProps {
   items: PortfolioPadItem[];
   loading: boolean;
+  theme?: ThemePalette;
   onSelectPad: (padId: string) => void;
   onNotify?: (message: string, tone?: 'ok' | 'error') => void;
 }
@@ -30,17 +34,6 @@ type CurveAxisMode = 'normalized' | 'calendar';
 type CurveDataMode = 'actual' | 'prognose';
 type SortKey = 'code' | 'actual' | 'plan' | 'variance' | 'spi' | 'velocity' | 'slip' | 'budget';
 
-const SERIES_COLORS = [
-  '#0f766e', // teal-700
-  '#1d4ed8', // blue-700
-  '#d97706', // amber-600
-  '#be123c', // rose-700
-  '#6d28d9', // violet-700
-  '#0369a1', // sky-700
-  '#15803d', // green-700
-  '#c2410c', // orange-700
-];
-
 function getHeatClass(pct: number | null): string {
   if (pct === null) return 'bg-slate-50 text-slate-300';
   if (pct >= 99.5) return 'bg-emerald-100 text-emerald-900 font-semibold';
@@ -50,7 +43,9 @@ function getHeatClass(pct: number | null): string {
   return 'bg-slate-100/70 text-slate-500';
 }
 
-export function PortfolioView({ items, loading, onSelectPad, onNotify }: PortfolioViewProps) {
+export function PortfolioView({ items, loading, theme, onSelectPad, onNotify }: PortfolioViewProps) {
+  const palette = theme || getThemePalette('ocean');
+  const SERIES_COLORS = palette.series;
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [fieldFilter, setFieldFilter] = useState<string>('all');
   const [excludedIds, setExcludedIds] = useState<Set<string>>(new Set());
@@ -59,6 +54,7 @@ export function PortfolioView({ items, loading, onSelectPad, onNotify }: Portfol
   const [curveMode, setCurveMode] = useState<CurveDataMode>('prognose');
   const [sortKey, setSortKey] = useState<SortKey>('spi');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
 
   const fieldOptions = useMemo(() => {
     const set = new Set<string>();
@@ -224,8 +220,23 @@ export function PortfolioView({ items, loading, onSelectPad, onNotify }: Portfol
         velocity: analytics.rolling14Rate,
         color: SERIES_COLORS[idx % SERIES_COLORS.length],
       })),
-    [activeItems]
+    [activeItems, SERIES_COLORS]
   );
+
+  // Track last valid data index per pad so end-of-line data labels render cleanly
+  const lastValidIndexByPad = useMemo(() => {
+    const map: Record<string, number> = {};
+    activeItems.forEach(({ pad }) => {
+      let lastIdx = -1;
+      for (let i = 0; i < combinedCurveData.length; i++) {
+        if (combinedCurveData[i][pad.id] !== null && combinedCurveData[i][pad.id] !== undefined) {
+          lastIdx = i;
+        }
+      }
+      map[pad.id] = lastIdx;
+    });
+    return map;
+  }, [activeItems, combinedCurveData]);
 
   // Cross-Pad WBS Category Heatmap
   const categoryHeatmap = useMemo(() => {
@@ -355,20 +366,9 @@ export function PortfolioView({ items, loading, onSelectPad, onNotify }: Portfol
 
           <button
             type="button"
-            disabled={activeItems.length === 0}
-            onClick={() => {
-              exportPortfolioPdfReport(activeItems, {
-                weightedLabel: weightMode === 'budget' ? 'Budget Weighted' : 'Equal Weight',
-                avgActual: summary.avgActual,
-                avgPlan: summary.avgPlan,
-                variance: summary.variance,
-                spi: summary.spi,
-                totalBudget: summary.totalBudget,
-                totalWells: summary.totalWells,
-              });
-              onNotify?.('Exported portfolio comparison PDF.');
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+            disabled={items.length === 0}
+            onClick={() => setPdfModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium theme-btn-primary rounded-lg disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
           >
             <FileDown className="w-3.5 h-3.5" />
             Portfolio PDF
@@ -645,9 +645,9 @@ export function PortfolioView({ items, loading, onSelectPad, onNotify }: Portfol
               </div>
             </div>
 
-            <div className="h-[340px] w-full">
+            <div className="h-[360px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={combinedCurveData} margin={{ top: 10, right: 20, left: 0, bottom: 8 }}>
+                <LineChart data={combinedCurveData} margin={{ top: 20, right: 86, left: 0, bottom: 8 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                   <XAxis
                     dataKey="label"
@@ -681,19 +681,63 @@ export function PortfolioView({ items, loading, onSelectPad, onNotify }: Portfol
                       return [`${Number(value).toFixed(2)}%`, pad ? pad.code : String(name ?? '')];
                     }}
                   />
-                  {activeItems.map(({ pad }, idx) => (
-                    <Line
-                      key={pad.id}
-                      type="monotone"
-                      dataKey={pad.id}
-                      name={pad.code}
-                      stroke={SERIES_COLORS[idx % SERIES_COLORS.length]}
-                      strokeWidth={2.2}
-                      dot={false}
-                      connectNulls={false}
-                      isAnimationActive={false}
-                    />
-                  ))}
+                  {activeItems.map(({ pad }, idx) => {
+                    const color = SERIES_COLORS[idx % SERIES_COLORS.length];
+                    const lastIdx = lastValidIndexByPad[pad.id] ?? -1;
+                    const step = Math.max(10, Math.ceil(combinedCurveData.length / 5));
+                    return (
+                      <Line
+                        key={pad.id}
+                        type="monotone"
+                        dataKey={pad.id}
+                        name={pad.code}
+                        stroke={color}
+                        strokeWidth={2.2}
+                        dot={false}
+                        connectNulls={false}
+                        isAnimationActive={false}
+                        label={(props) => {
+                          const i = Number(props.index ?? -1);
+                          const val = props.value;
+                          if (val === null || val === undefined || i < 0) return null;
+                          const isEnd = i === lastIdx;
+                          const isMilestone = i > 0 && i % step === 0 && lastIdx - i > Math.max(3, Math.floor(step * 0.45));
+                          if (!isEnd && !isMilestone) return null;
+                          const px = Number(props.x ?? 0);
+                          const py = Number(props.y ?? 0);
+                          const pct = Number(val).toFixed(0);
+                          if (isEnd) {
+                            return (
+                              <text
+                                x={px + 6}
+                                y={py + 3}
+                                fill={color}
+                                fontSize={10}
+                                fontWeight={600}
+                                fontFamily="JetBrains Mono"
+                              >
+                                {`${pad.code} ${Number(val).toFixed(1)}%`}
+                              </text>
+                            );
+                          }
+                          const yOffset = idx % 2 === 0 ? -8 : 13;
+                          return (
+                            <text
+                              x={px}
+                              y={py + yOffset}
+                              textAnchor="middle"
+                              fill={color}
+                              fontSize={9.5}
+                              fontWeight={500}
+                              fontFamily="JetBrains Mono"
+                            >
+                              {`${pct}%`}
+                            </text>
+                          );
+                        }}
+                      />
+                    );
+                  })}
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -708,9 +752,9 @@ export function PortfolioView({ items, loading, onSelectPad, onNotify }: Portfol
               <p className="text-xs text-slate-500 mb-4">
                 Side-by-side cumulative progress at each well pad&apos;s reporting cut-off date.
               </p>
-              <div className="h-[260px] w-full">
+              <div className="h-[280px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={comparisonBars} margin={{ top: 8, right: 12, left: -10, bottom: 0 }}>
+                  <BarChart data={comparisonBars} margin={{ top: 24, right: 12, left: -10, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                     <XAxis
                       dataKey="code"
@@ -719,7 +763,7 @@ export function PortfolioView({ items, loading, onSelectPad, onNotify }: Portfol
                       axisLine={{ stroke: '#cbd5e1' }}
                     />
                     <YAxis
-                      domain={[0, 100]}
+                      domain={[0, 108]}
                       tick={{ fontSize: 11, fill: '#64748b', fontFamily: 'JetBrains Mono' }}
                       tickLine={false}
                       axisLine={false}
@@ -736,10 +780,34 @@ export function PortfolioView({ items, loading, onSelectPad, onNotify }: Portfol
                       }}
                       formatter={(v, name) => [`${Number(v ?? 0).toFixed(1)}%`, name === 'planned' ? 'Planned' : 'Actual']}
                     />
-                    <Bar dataKey="planned" fill="#93c5fd" radius={[3, 3, 0, 0]} isAnimationActive={false} />
-                    <Bar dataKey="actual" fill="#0f766e" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                    <Bar dataKey="planned" fill={palette.planLight} radius={[3, 3, 0, 0]} isAnimationActive={false}>
+                      <LabelList
+                        dataKey="planned"
+                        position="top"
+                        formatter={(v) => `${Number(v ?? 0).toFixed(1)}%`}
+                        style={{ fontSize: 10, fill: '#475569', fontFamily: 'JetBrains Mono' }}
+                      />
+                    </Bar>
+                    <Bar dataKey="actual" fill={palette.actual} radius={[3, 3, 0, 0]} isAnimationActive={false}>
+                      <LabelList
+                        dataKey="actual"
+                        position="top"
+                        formatter={(v) => `${Number(v ?? 0).toFixed(1)}%`}
+                        style={{ fontSize: 10, fill: '#0f172a', fontWeight: 600, fontFamily: 'JetBrains Mono' }}
+                      />
+                    </Bar>
                   </BarChart>
                 </ResponsiveContainer>
+              </div>
+              <div className="flex items-center gap-4 text-xs text-slate-500 mt-3 pt-3 border-t border-slate-100">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: palette.planLight }} />
+                  Baseline Plan
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: palette.actual }} />
+                  Actual Earned
+                </span>
               </div>
             </section>
 
@@ -750,9 +818,9 @@ export function PortfolioView({ items, loading, onSelectPad, onNotify }: Portfol
               <p className="text-xs text-slate-500 mb-4">
                 Positive values indicate predicted days behind baseline; negative values are ahead of plan.
               </p>
-              <div className="h-[260px] w-full">
+              <div className="h-[280px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={comparisonBars} margin={{ top: 8, right: 12, left: -10, bottom: 0 }}>
+                  <BarChart data={comparisonBars} margin={{ top: 24, right: 12, left: -10, bottom: 18 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                     <XAxis
                       dataKey="code"
@@ -785,9 +853,37 @@ export function PortfolioView({ items, loading, onSelectPad, onNotify }: Portfol
                       {comparisonBars.map((entry) => (
                         <Cell
                           key={entry.id}
-                          fill={entry.slipDays <= 0 ? '#0f766e' : entry.slipDays <= 7 ? '#d97706' : '#dc2626'}
+                          fill={entry.slipDays <= 0 ? palette.actual : entry.slipDays <= 7 ? palette.forecast : '#dc2626'}
                         />
                       ))}
+                      <LabelList
+                        dataKey="slipDays"
+                        content={(props) => {
+                          const val = Number(props.value ?? 0);
+                          const x = Number(props.x ?? 0);
+                          const w = Number(props.width ?? 0);
+                          const y = Number(props.y ?? 0);
+                          const h = Number(props.height ?? 0);
+                          const cx = x + w / 2;
+                          const isNeg = val < 0;
+                          const ly = isNeg ? y + Math.abs(h) + 13 : y - 6;
+                          const color = val <= 0 ? palette.actual : val <= 7 ? palette.forecast : '#dc2626';
+                          const text = val > 0 ? `+${val}d` : `${val}d`;
+                          return (
+                            <text
+                              x={cx}
+                              y={ly}
+                              textAnchor="middle"
+                              fill={color}
+                              fontSize={10.5}
+                              fontWeight={600}
+                              fontFamily="JetBrains Mono"
+                            >
+                              {text}
+                            </text>
+                          );
+                        }}
+                      />
                     </Bar>
                   </BarChart>
                 </ResponsiveContainer>
@@ -975,6 +1071,54 @@ export function PortfolioView({ items, loading, onSelectPad, onNotify }: Portfol
           </section>
         </>
       )}
+
+      <ExportPdfModal
+        mode="portfolio"
+        open={pdfModalOpen}
+        allItems={items}
+        defaultSelectedIds={activeItems.map((x) => x.pad.id)}
+        defaultWeightMode={weightMode}
+        onClose={() => setPdfModalOpen(false)}
+        onExport={(selectedIds, wm, opts) => {
+          const selectedSet = new Set(selectedIds);
+          const chosen = items.filter((x) => selectedSet.has(x.pad.id));
+          if (chosen.length === 0) return;
+
+          const totalBudget = chosen.reduce((s, x) => s + (x.pad.budgetUsd || 0), 0);
+          const totalWells = chosen.reduce((s, x) => s + (x.pad.wellCount || 0), 0);
+          const useBudgetWeights = wm === 'budget' && totalBudget > 0;
+
+          let actualSum = 0;
+          let planSum = 0;
+          let weightSum = 0;
+          chosen.forEach(({ pad, analytics }) => {
+            const w = useBudgetWeights ? Math.max(0, pad.budgetUsd || 0) : 1;
+            actualSum += analytics.actualToDatePct * w;
+            planSum += analytics.plannedToDatePct * w;
+            weightSum += w;
+          });
+
+          const avgActual = weightSum > 0 ? actualSum / weightSum : 0;
+          const avgPlan = weightSum > 0 ? planSum / weightSum : 0;
+          const variance = avgActual - avgPlan;
+          const spi = avgPlan > 0 ? avgActual / avgPlan : avgActual > 0 ? 1 : 0;
+
+          exportPortfolioPdfReport(
+            chosen,
+            {
+              weightedLabel: wm === 'budget' ? 'Budget Weighted' : 'Equal Weight',
+              avgActual: Math.round(avgActual * 100) / 100,
+              avgPlan: Math.round(avgPlan * 100) / 100,
+              variance: Math.round(variance * 100) / 100,
+              spi: Math.round(spi * 100) / 100,
+              totalBudget,
+              totalWells,
+            },
+            opts
+          );
+          onNotify?.(`Exported PDF for ${chosen.length} well pad${chosen.length === 1 ? '' : 's'}.`);
+        }}
+      />
     </div>
   );
 }

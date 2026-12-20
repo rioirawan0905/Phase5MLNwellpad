@@ -265,7 +265,8 @@ export function ParametersView({
             <input
               type="number"
               min={0}
-              step={10000}
+              max={500000000}
+              step="any"
               disabled={!isEditable}
               value={form.budgetUsd}
               onChange={(e) => setForm({ ...form, budgetUsd: Number(e.target.value) })}

@@ -6,10 +6,56 @@
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
 
+:root,
+:root[data-theme="ocean"] {
+  --theme-primary: #1d4ed8;
+  --theme-primary-hover: #1e40af;
+  --theme-nav-active: #0f172a;
+  --theme-tint: #eff6ff;
+  --theme-border: #bfdbfe;
+  --theme-page-bg: #f8fafc;
+}
+
+:root[data-theme="emerald"] {
+  --theme-primary: #047857;
+  --theme-primary-hover: #065f46;
+  --theme-nav-active: #064e3b;
+  --theme-tint: #ecfdf5;
+  --theme-border: #a7f3d0;
+  --theme-page-bg: #f6faf8;
+}
+
+:root[data-theme="petroleum"] {
+  --theme-primary: #0e7490;
+  --theme-primary-hover: #155e75;
+  --theme-nav-active: #164e63;
+  --theme-tint: #ecfeff;
+  --theme-border: #a5f3fc;
+  --theme-page-bg: #f5fafb;
+}
+
+:root[data-theme="amber"] {
+  --theme-primary: #b45309;
+  --theme-primary-hover: #92400e;
+  --theme-nav-active: #292524;
+  --theme-tint: #fffbeb;
+  --theme-border: #fde68a;
+  --theme-page-bg: #faf9f6;
+}
+
+:root[data-theme="indigo"] {
+  --theme-primary: #4338ca;
+  --theme-primary-hover: #3730a3;
+  --theme-nav-active: #1e1b4b;
+  --theme-tint: #eef2ff;
+  --theme-border: #c7d2fe;
+  --theme-page-bg: #f7f8fc;
+}
+
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: #f8fafc;
+    background-color: var(--theme-page-bg);
     color: #0f172a;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -22,6 +68,35 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+.theme-page-bg {
+  background-color: var(--theme-page-bg);
+}
+
+.theme-btn-primary {
+  background-color: var(--theme-primary);
+  color: #ffffff;
+}
+.theme-btn-primary:hover {
+  background-color: var(--theme-primary-hover);
+}
+
+.theme-nav-active {
+  background-color: var(--theme-nav-active);
+  color: #ffffff;
+}
+
+.theme-pad-selected {
+  background-color: var(--theme-tint);
+  border-color: var(--theme-border);
+}
+
+.theme-link {
+  color: var(--theme-primary);
+}
+.theme-link:hover {
+  color: var(--theme-primary-hover);
 }
 
 /* Clean custom scrollbars for the dense daily progress matrix */

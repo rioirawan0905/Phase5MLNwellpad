@@ -5,6 +5,7 @@ import {
   BarChart,
   CartesianGrid,
   ComposedChart,
+  LabelList,
   Line,
   ReferenceLine,
   ResponsiveContainer,
@@ -14,11 +15,13 @@ import {
 } from 'recharts';
 import { ArrowRight, Calendar, TrendingDown, TrendingUp } from 'lucide-react';
 import { formatCurrency, formatDisplayDate, formatFullDate } from '../lib/dates';
+import { getThemePalette, type ThemePalette } from '../lib/themes';
 import type { ForecastMethod, PadAnalytics, WellPad } from '../types/wellpad';
 
 interface OverviewViewProps {
   pad: WellPad;
   analytics: PadAnalytics;
+  theme?: ThemePalette;
   onChangeForecastMethod: (method: ForecastMethod) => void;
   onNavigateToMatrix: (categoryCode?: string) => void;
   onNavigateToAnalytics: () => void;
@@ -29,10 +32,12 @@ type WindowFilter = 'full' | 'recent' | 'remaining';
 export function OverviewView({
   pad,
   analytics,
+  theme,
   onChangeForecastMethod,
   onNavigateToMatrix,
   onNavigateToAnalytics,
 }: OverviewViewProps) {
+  const palette = theme || getThemePalette('ocean');
   const [chartWindow, setChartWindow] = useState<WindowFilter>('full');
 
   const {
@@ -246,15 +251,15 @@ export function OverviewView({
         {/* Inline legend */}
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-600 mb-4">
           <div className="flex items-center gap-2">
-            <span className="inline-block w-5 h-0.5 bg-blue-700" />
+            <span className="inline-block w-5 h-0.5" style={{ backgroundColor: palette.primary }} />
             <span>Plan Cumulative (%)</span>
           </div>
           <div className="flex items-center gap-2">
-            <span className="inline-block w-5 h-0.5 bg-teal-700" />
+            <span className="inline-block w-5 h-0.5" style={{ backgroundColor: palette.actual }} />
             <span>Actual Earned (%)</span>
           </div>
           <div className="flex items-center gap-2">
-            <span className="inline-block w-5 border-t-2 border-dashed border-amber-600" />
+            <span className="inline-block w-5 border-t-2 border-dashed" style={{ borderColor: palette.forecast }} />
             <span>Prognose ({activeForecast.shortLabel})</span>
           </div>
           <div className="flex items-center gap-2">
@@ -265,11 +270,11 @@ export function OverviewView({
 
         <div className="h-[340px] sm:h-[380px] w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={filteredSCurve} margin={{ top: 12, right: 20, left: 0, bottom: 8 }}>
+            <ComposedChart data={filteredSCurve} margin={{ top: 24, right: 34, left: 0, bottom: 8 }}>
               <defs>
                 <linearGradient id="actualFill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#0f766e" stopOpacity={0.14} />
-                  <stop offset="95%" stopColor="#0f766e" stopOpacity={0.01} />
+                  <stop offset="5%" stopColor={palette.actual} stopOpacity={0.14} />
+                  <stop offset="95%" stopColor={palette.actual} stopOpacity={0.01} />
                 </linearGradient>
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
@@ -327,13 +332,13 @@ export function OverviewView({
               />
               <ReferenceLine
                 x={chartSeries.find((p) => p.isPlanFinish)?.label}
-                stroke="#1d4ed8"
+                stroke={palette.primary}
                 strokeWidth={1}
                 strokeDasharray="3 3"
                 label={{
                   value: 'Plan Finish',
                   position: 'insideTopRight',
-                  fill: '#1d4ed8',
+                  fill: palette.primary,
                   fontSize: 11,
                   fontFamily: 'JetBrains Mono',
                 }}
@@ -341,29 +346,96 @@ export function OverviewView({
               <Area
                 type="monotone"
                 dataKey="actualCum"
-                stroke="#0f766e"
+                stroke={palette.actual}
                 strokeWidth={2.5}
                 fill="url(#actualFill)"
                 connectNulls={false}
                 isAnimationActive={false}
+                label={(props) => {
+                  const i = Number(props.index ?? -1);
+                  const val = props.value;
+                  if (val === null || val === undefined || i < 0) return null;
+                  const pt = filteredSCurve[i];
+                  const step = Math.max(8, Math.ceil(filteredSCurve.length / 8));
+                  const show = pt?.isReportingDate || (i % step === 0 && i > 0);
+                  if (!show) return null;
+                  return (
+                    <text
+                      x={Number(props.x ?? 0)}
+                      y={Number(props.y ?? 0) + 14}
+                      textAnchor="middle"
+                      fill={palette.actual}
+                      fontSize={9.5}
+                      fontWeight={600}
+                      fontFamily="JetBrains Mono"
+                    >
+                      {`${Number(val).toFixed(1)}%`}
+                    </text>
+                  );
+                }}
               />
               <Line
                 type="monotone"
                 dataKey="planCum"
-                stroke="#1d4ed8"
+                stroke={palette.primary}
                 strokeWidth={2}
                 dot={false}
                 isAnimationActive={false}
+                label={(props) => {
+                  const i = Number(props.index ?? -1);
+                  const val = props.value;
+                  if (val === null || val === undefined || i < 0) return null;
+                  const pt = filteredSCurve[i];
+                  const step = Math.max(8, Math.ceil(filteredSCurve.length / 8));
+                  const show = pt?.isReportingDate || pt?.isPlanFinish || (i % step === 0 && i > 0);
+                  if (!show) return null;
+                  return (
+                    <text
+                      x={Number(props.x ?? 0)}
+                      y={Number(props.y ?? 0) - 8}
+                      textAnchor="middle"
+                      fill={palette.primary}
+                      fontSize={9.5}
+                      fontWeight={500}
+                      fontFamily="JetBrains Mono"
+                    >
+                      {`${Number(val).toFixed(1)}%`}
+                    </text>
+                  );
+                }}
               />
               <Line
                 type="monotone"
                 dataKey="forecastCum"
-                stroke="#d97706"
+                stroke={palette.forecast}
                 strokeWidth={2.2}
                 strokeDasharray="6 4"
                 dot={false}
                 connectNulls={false}
                 isAnimationActive={false}
+                label={(props) => {
+                  const i = Number(props.index ?? -1);
+                  const val = props.value;
+                  if (val === null || val === undefined || i < 0) return null;
+                  const isLast = i === filteredSCurve.length - 1;
+                  const step = Math.max(8, Math.ceil(filteredSCurve.length / 8));
+                  const pt = filteredSCurve[i];
+                  const show = isLast || (pt && !pt.isReportingDate && !pt.isPlanFinish && i % step === 0);
+                  if (!show) return null;
+                  return (
+                    <text
+                      x={Number(props.x ?? 0) + (isLast ? -4 : 0)}
+                      y={Number(props.y ?? 0) - 7}
+                      textAnchor={isLast ? 'end' : 'middle'}
+                      fill={palette.forecast}
+                      fontSize={9.5}
+                      fontWeight={600}
+                      fontFamily="JetBrains Mono"
+                    >
+                      {`${Number(val).toFixed(0)}%`}
+                    </text>
+                  );
+                }}
               />
             </ComposedChart>
           </ResponsiveContainer>
@@ -423,9 +495,9 @@ export function OverviewView({
             </div>
           </div>
 
-          <div className="h-[260px] w-full mt-auto">
+          <div className="h-[270px] w-full mt-auto">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={dailyBarsData} margin={{ top: 8, right: 8, left: -10, bottom: 0 }} barGap={2}>
+              <BarChart data={dailyBarsData} margin={{ top: 20, right: 8, left: -10, bottom: 0 }} barGap={1}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                 <XAxis
                   dataKey="shortLabel"
@@ -456,18 +528,60 @@ export function OverviewView({
                     name === 'planDaily' ? 'Plan Daily' : 'Actual Daily',
                   ]}
                 />
-                <Bar dataKey="planDaily" fill="#93c5fd" radius={[2, 2, 0, 0]} isAnimationActive={false} />
-                <Bar dataKey="actualDaily" fill="#0f766e" radius={[2, 2, 0, 0]} isAnimationActive={false} />
+                <Bar dataKey="planDaily" fill={palette.planLight} radius={[2, 2, 0, 0]} isAnimationActive={false}>
+                  <LabelList
+                    dataKey="planDaily"
+                    content={(props) => {
+                      const val = Number(props.value ?? 0);
+                      const i = Number(props.index ?? 0);
+                      if (val < 0.2 || i % 3 !== 0) return null;
+                      return (
+                        <text
+                          x={Number(props.x ?? 0) + Number(props.width ?? 0) / 2}
+                          y={Number(props.y ?? 0) - 4}
+                          textAnchor="middle"
+                          fill="#64748b"
+                          fontSize={8.5}
+                          fontFamily="JetBrains Mono"
+                        >
+                          {val.toFixed(1)}
+                        </text>
+                      );
+                    }}
+                  />
+                </Bar>
+                <Bar dataKey="actualDaily" fill={palette.actual} radius={[2, 2, 0, 0]} isAnimationActive={false}>
+                  <LabelList
+                    dataKey="actualDaily"
+                    content={(props) => {
+                      const val = props.value;
+                      if (val === null || val === undefined || Number(val) < 0.2) return null;
+                      return (
+                        <text
+                          x={Number(props.x ?? 0) + Number(props.width ?? 0) / 2}
+                          y={Number(props.y ?? 0) - 4}
+                          textAnchor="middle"
+                          fill={palette.actual}
+                          fontSize={8.5}
+                          fontWeight={600}
+                          fontFamily="JetBrains Mono"
+                        >
+                          {Number(val).toFixed(1)}
+                        </text>
+                      );
+                    }}
+                  />
+                </Bar>
               </BarChart>
             </ResponsiveContainer>
           </div>
           <div className="flex items-center justify-between gap-3 pt-4 mt-4 border-t border-slate-100 text-xs text-slate-500">
             <div className="flex items-center gap-4">
               <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 bg-blue-300 rounded-xs inline-block" /> Plan Daily
+                <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: palette.planLight }} /> Plan Daily
               </span>
               <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 bg-teal-700 rounded-xs inline-block" /> Actual Daily
+                <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: palette.actual }} /> Actual Daily
               </span>
             </div>
             <span className="font-mono tabular-nums">Elapsed avg: {avgDailyRate.toFixed(2)}%/d</span>

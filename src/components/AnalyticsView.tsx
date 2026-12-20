@@ -5,6 +5,7 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  LabelList,
   Line,
   LineChart,
   ReferenceLine,
@@ -15,11 +16,13 @@ import {
 } from 'recharts';
 import { Search } from 'lucide-react';
 import { formatDisplayDate, formatFullDate } from '../lib/dates';
+import { getThemePalette, type ThemePalette } from '../lib/themes';
 import type { ActivityComputed, PadAnalytics, WellPad } from '../types/wellpad';
 
 interface AnalyticsViewProps {
   pad: WellPad;
   analytics: PadAnalytics;
+  theme?: ThemePalette;
 }
 
 type StatusFilter = 'all' | ActivityComputed['status'];
@@ -38,7 +41,8 @@ const STATUS_COLORS: Record<ActivityComputed['status'], string> = {
   not_started: 'text-slate-500',
 };
 
-export function AnalyticsView({ pad, analytics }: AnalyticsViewProps) {
+export function AnalyticsView({ pad, analytics, theme }: AnalyticsViewProps) {
+  const palette = theme || getThemePalette('ocean');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 
@@ -112,9 +116,9 @@ export function AnalyticsView({ pad, analytics }: AnalyticsViewProps) {
         <p className="text-xs text-slate-500 mb-4">
           Compares earned contribution against planned cumulative contribution and total category weight.
         </p>
-        <div className="h-[290px] w-full">
+        <div className="h-[310px] w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={categoryChartData} margin={{ top: 8, right: 16, left: -12, bottom: 20 }}>
+            <BarChart data={categoryChartData} margin={{ top: 22, right: 16, left: -12, bottom: 20 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
               <XAxis
                 dataKey="name"
@@ -147,16 +151,37 @@ export function AnalyticsView({ pad, analytics }: AnalyticsViewProps) {
                   name === 'weight' ? 'Total Weight' : name === 'planned' ? 'Planned to Date' : 'Actual Earned',
                 ]}
               />
-              <Bar dataKey="weight" fill="#e2e8f0" radius={[2, 2, 0, 0]} isAnimationActive={false} />
-              <Bar dataKey="planned" fill="#1d4ed8" radius={[2, 2, 0, 0]} isAnimationActive={false} />
-              <Bar dataKey="actual" fill="#0f766e" radius={[2, 2, 0, 0]} isAnimationActive={false} />
+              <Bar dataKey="weight" fill="#cbd5e1" radius={[2, 2, 0, 0]} isAnimationActive={false}>
+                <LabelList
+                  dataKey="weight"
+                  position="top"
+                  formatter={(v) => `${Number(v ?? 0).toFixed(0)}%`}
+                  style={{ fontSize: 9.5, fill: '#64748b', fontFamily: 'JetBrains Mono' }}
+                />
+              </Bar>
+              <Bar dataKey="planned" fill={palette.primary} radius={[2, 2, 0, 0]} isAnimationActive={false}>
+                <LabelList
+                  dataKey="planned"
+                  position="top"
+                  formatter={(v) => `${Number(v ?? 0).toFixed(1)}%`}
+                  style={{ fontSize: 9.5, fill: palette.primary, fontFamily: 'JetBrains Mono' }}
+                />
+              </Bar>
+              <Bar dataKey="actual" fill={palette.actual} radius={[2, 2, 0, 0]} isAnimationActive={false}>
+                <LabelList
+                  dataKey="actual"
+                  position="top"
+                  formatter={(v) => `${Number(v ?? 0).toFixed(1)}%`}
+                  style={{ fontSize: 9.5, fill: palette.actual, fontWeight: 600, fontFamily: 'JetBrains Mono' }}
+                />
+              </Bar>
             </BarChart>
           </ResponsiveContainer>
         </div>
         <div className="flex flex-wrap items-center gap-5 text-xs text-slate-600 mt-2">
-          <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 bg-slate-200 rounded-xs inline-block" /> Total Weight</span>
-          <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 bg-blue-700 rounded-xs inline-block" /> Planned to Date</span>
-          <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 bg-teal-700 rounded-xs inline-block" /> Actual Earned</span>
+          <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 bg-slate-300 rounded-xs inline-block" /> Total Weight</span>
+          <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: palette.primary }} /> Planned to Date</span>
+          <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: palette.actual }} /> Actual Earned</span>
         </div>
       </section>
 
@@ -169,13 +194,13 @@ export function AnalyticsView({ pad, analytics }: AnalyticsViewProps) {
           <p className="text-xs text-slate-500 mb-4">
             Positive values indicate ahead of baseline; negative values indicate slippage.
           </p>
-          <div className="h-[240px] w-full">
+          <div className="h-[250px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={varianceSeries} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
+              <AreaChart data={varianceSeries} margin={{ top: 20, right: 32, left: -12, bottom: 0 }}>
                 <defs>
                   <linearGradient id="svFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#d97706" stopOpacity={0.22} />
-                    <stop offset="95%" stopColor="#d97706" stopOpacity={0.02} />
+                    <stop offset="5%" stopColor={palette.forecast} stopOpacity={0.22} />
+                    <stop offset="95%" stopColor={palette.forecast} stopOpacity={0.02} />
                   </linearGradient>
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
@@ -207,10 +232,33 @@ export function AnalyticsView({ pad, analytics }: AnalyticsViewProps) {
                 <Area
                   type="monotone"
                   dataKey="varianceCum"
-                  stroke="#d97706"
+                  stroke={palette.forecast}
                   strokeWidth={2}
                   fill="url(#svFill)"
                   isAnimationActive={false}
+                  label={(props) => {
+                    const i = Number(props.index ?? -1);
+                    const val = props.value;
+                    if (val === null || val === undefined || i < 0) return null;
+                    const step = Math.max(7, Math.ceil(varianceSeries.length / 6));
+                    const isLast = i === varianceSeries.length - 1;
+                    const show = isLast || (i % step === 0 && varianceSeries.length - 1 - i > Math.floor(step * 0.4));
+                    if (!show) return null;
+                    const num = Number(val);
+                    return (
+                      <text
+                        x={Number(props.x ?? 0)}
+                        y={Number(props.y ?? 0) + (num < 0 ? 13 : -7)}
+                        textAnchor={isLast ? 'end' : 'middle'}
+                        fill={palette.forecast}
+                        fontSize={9.5}
+                        fontWeight={600}
+                        fontFamily="JetBrains Mono"
+                      >
+                        {`${num >= 0 ? '+' : ''}${num.toFixed(1)}%`}
+                      </text>
+                    );
+                  }}
                 />
               </AreaChart>
             </ResponsiveContainer>
@@ -224,9 +272,9 @@ export function AnalyticsView({ pad, analytics }: AnalyticsViewProps) {
           <p className="text-xs text-slate-500 mb-4">
             Compares trailing weekly daily output against the rate required to hit {formatDisplayDate(pad.endDate)}.
           </p>
-          <div className="h-[240px] w-full">
+          <div className="h-[250px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={velocitySeries} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
+              <LineChart data={velocitySeries} margin={{ top: 20, right: 56, left: -12, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                 <XAxis
                   dataKey="label"
@@ -255,8 +303,61 @@ export function AnalyticsView({ pad, analytics }: AnalyticsViewProps) {
                     name === 'rolling7' ? '7d Actual Rate' : 'Required Rate',
                   ]}
                 />
-                <Line type="monotone" dataKey="rolling7" stroke="#0f766e" strokeWidth={2} dot={false} isAnimationActive={false} />
-                <Line type="monotone" dataKey="required" stroke="#dc2626" strokeWidth={1.8} strokeDasharray="5 4" dot={false} isAnimationActive={false} />
+                <Line
+                  type="monotone"
+                  dataKey="rolling7"
+                  stroke={palette.actual}
+                  strokeWidth={2}
+                  dot={false}
+                  isAnimationActive={false}
+                  label={(props) => {
+                    const i = Number(props.index ?? -1);
+                    const val = props.value;
+                    if (val === null || val === undefined || i < 0) return null;
+                    const step = Math.max(7, Math.ceil(velocitySeries.length / 6));
+                    const isLast = i === velocitySeries.length - 1;
+                    const show = isLast || (i % step === 0 && velocitySeries.length - 1 - i > Math.floor(step * 0.4));
+                    if (!show) return null;
+                    return (
+                      <text
+                        x={Number(props.x ?? 0) + (isLast ? 5 : 0)}
+                        y={Number(props.y ?? 0) + (isLast ? 3 : -7)}
+                        textAnchor={isLast ? 'start' : 'middle'}
+                        fill={palette.actual}
+                        fontSize={9.5}
+                        fontWeight={600}
+                        fontFamily="JetBrains Mono"
+                      >
+                        {`${Number(val).toFixed(2)}`}
+                      </text>
+                    );
+                  }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="required"
+                  stroke="#dc2626"
+                  strokeWidth={1.8}
+                  strokeDasharray="5 4"
+                  dot={false}
+                  isAnimationActive={false}
+                  label={(props) => {
+                    const i = Number(props.index ?? -1);
+                    if (i !== velocitySeries.length - 1) return null;
+                    return (
+                      <text
+                        x={Number(props.x ?? 0) + 5}
+                        y={Number(props.y ?? 0) + 3}
+                        fill="#dc2626"
+                        fontSize={9.5}
+                        fontWeight={600}
+                        fontFamily="JetBrains Mono"
+                      >
+                        {`Req ${Number(props.value ?? 0).toFixed(2)}`}
+                      </text>
+                    );
+                  }}
+                />
               </LineChart>
             </ResponsiveContainer>
           </div>

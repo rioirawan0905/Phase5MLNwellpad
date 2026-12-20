@@ -285,7 +285,8 @@ export function NewWellPadModal({ open, onClose, onCreate, isSubmitting }: NewWe
                 <input
                   type="number"
                   min={0}
-                  step={50000}
+                  max={500000000}
+                  step="any"
                   value={budgetUsd}
                   onChange={(e) => setBudgetUsd(Number(e.target.value))}
                   className="w-full px-2.5 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"

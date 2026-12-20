@@ -9,6 +9,7 @@ import {
   LogIn,
   LogOut,
   Menu,
+  Palette,
   Plus,
   Settings2,
   Trash2,
@@ -43,11 +44,19 @@ import { ParametersView } from './components/ParametersView';
 import { PortfolioView } from './components/PortfolioView';
 import { NewWellPadModal } from './components/NewWellPadModal';
 import { DeleteWellPadModal } from './components/DeleteWellPadModal';
+import { ExportPdfModal } from './components/ExportPdfModal';
+import {
+  getThemePalette,
+  loadStoredTheme,
+  THEME_STORAGE_KEY,
+  THEMES,
+  type ThemeId,
+} from './lib/themes';
 import type { AppView, ForecastMethod, PadEditor, WbsActivity, WellPad } from './types/wellpad';
 
 const NAV_ITEMS: { id: AppView; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: 'overview', label: 'Overview & S-Curve', icon: LayoutDashboard },
   { id: 'portfolio', label: 'Portfolio Compare', icon: Layers },
+  { id: 'overview', label: 'Overview & S-Curve', icon: LayoutDashboard },
   { id: 'matrix', label: 'Daily Matrix', icon: Grid3X3 },
   { id: 'analytics', label: 'WBS Analytics', icon: BarChart3 },
   { id: 'parameters', label: 'Parameters', icon: Settings2 },
@@ -65,11 +74,14 @@ export default function App() {
   });
 
   const [dirtyActivityIds, setDirtyActivityIds] = useState<Set<string>>(new Set());
-  const [activeView, setActiveView] = useState<AppView>('overview');
+  const [activeView, setActiveView] = useState<AppView>('portfolio');
+  const [themeId, setThemeId] = useState<ThemeId>(() => loadStoredTheme());
+  const activeTheme = useMemo(() => getThemePalette(themeId), [themeId]);
   const [matrixCategoryFilter, setMatrixCategoryFilter] = useState<string>('all');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [newPadModalOpen, setNewPadModalOpen] = useState(false);
   const [padToDelete, setPadToDelete] = useState<WellPad | null>(null);
+  const [exportPdfModalOpen, setExportPdfModalOpen] = useState(false);
 
   const [loadingPads, setLoadingPads] = useState(false);
   const [loadingActivities, setLoadingActivities] = useState(false);
@@ -85,6 +97,16 @@ export default function App() {
       setToast((curr) => (curr?.message === message ? null : curr));
     }, 3600);
   }, []);
+
+  // Apply selected color theme globally and persist preference
+  useEffect(() => {
+    document.documentElement.dataset.theme = themeId;
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, themeId);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [themeId]);
 
   // Auth listener
   useEffect(() => {
@@ -698,7 +720,7 @@ export default function App() {
               }}
               className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
                 active
-                  ? 'bg-slate-900 text-white'
+                  ? 'theme-nav-active'
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
@@ -723,7 +745,7 @@ export default function App() {
               }
               setMobileMenuOpen(false);
             }}
-            className="text-xs font-medium text-blue-700 hover:text-blue-800 inline-flex items-center gap-0.5"
+            className="text-xs font-medium theme-link inline-flex items-center gap-0.5"
           >
             <Plus className="w-3.5 h-3.5" /> New
           </button>
@@ -740,7 +762,7 @@ export default function App() {
                 key={pad.id}
                 className={`group flex items-center gap-1 rounded-lg transition-colors border ${
                   selected
-                    ? 'bg-blue-50/70 border-blue-200 text-slate-900'
+                    ? 'theme-pad-selected text-slate-900'
                     : 'bg-transparent border-transparent hover:bg-slate-100 text-slate-700'
                 }`}
               >
@@ -805,6 +827,36 @@ export default function App() {
         )}
       </div>
 
+      {/* Color Theme Switcher */}
+      <div className="px-4 py-3 border-t border-slate-200">
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+            <Palette className="w-3.5 h-3.5" />
+            Theme
+          </span>
+          <span className="text-[11px] font-medium text-slate-700">{activeTheme.name}</span>
+        </div>
+        <div className="flex items-center gap-2">
+          {THEMES.map((t) => {
+            const selected = t.id === themeId;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                title={t.name}
+                aria-label={`Switch to ${t.name} theme`}
+                aria-pressed={selected}
+                onClick={() => setThemeId(t.id)}
+                className={`w-6 h-6 rounded-full transition-transform shrink-0 ${
+                  selected ? 'ring-2 ring-offset-2 ring-slate-900 scale-105' : 'hover:scale-110 opacity-85 hover:opacity-100'
+                }`}
+                style={{ backgroundColor: t.swatch }}
+              />
+            );
+          })}
+        </div>
+      </div>
+
       {/* Account Footer */}
       <div className="p-4 border-t border-slate-200">
         {user ? (
@@ -839,7 +891,7 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-screen theme-page-bg flex">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:flex-col w-[256px] shrink-0 bg-white border-r border-slate-200 sticky top-0 h-screen">
         {sidebarContent}
@@ -904,10 +956,7 @@ export default function App() {
             {activeView !== 'portfolio' && (
               <button
                 type="button"
-                onClick={() => {
-                  exportWellPadPdfReport(activePad, analytics);
-                  notify(`Exported PDF report for ${activePad.code}.`);
-                }}
+                onClick={() => setExportPdfModalOpen(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
               >
                 <FileDown className="w-3.5 h-3.5" />
@@ -934,7 +983,7 @@ export default function App() {
                   setNewPadModalOpen(true);
                 }
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium theme-btn-primary rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               New Well Pad
@@ -1010,6 +1059,7 @@ export default function App() {
             <PortfolioView
               items={portfolioItems}
               loading={loadingPortfolio}
+              theme={activeTheme}
               onSelectPad={(padId) => {
                 handleSelectPad(padId);
                 setActiveView('overview');
@@ -1020,6 +1070,7 @@ export default function App() {
             <OverviewView
               pad={activePad}
               analytics={analytics}
+              theme={activeTheme}
               onChangeForecastMethod={(m) => void handleChangeForecastMethod(m)}
               onNavigateToMatrix={(cat) => {
                 setMatrixCategoryFilter(cat || 'all');
@@ -1044,7 +1095,7 @@ export default function App() {
               onRequireSignIn={() => void handleSignIn()}
             />
           ) : activeView === 'analytics' ? (
-            <AnalyticsView pad={activePad} analytics={analytics} />
+            <AnalyticsView pad={activePad} analytics={analytics} theme={activeTheme} />
           ) : (
             <ParametersView
               pad={activePad}
@@ -1084,6 +1135,20 @@ export default function App() {
         isDeleting={isSaving}
         onCancel={() => setPadToDelete(null)}
         onConfirm={(pad) => void handleDeletePad(pad)}
+      />
+
+      {/* Interactive Single-Pad PDF Export Modal */}
+      <ExportPdfModal
+        mode="pad"
+        open={exportPdfModalOpen}
+        padCode={activePad.code}
+        padName={activePad.name}
+        hasNotes={Boolean(activePad.notes && activePad.notes.trim())}
+        onClose={() => setExportPdfModalOpen(false)}
+        onExport={(opts) => {
+          exportWellPadPdfReport(activePad, analytics, opts);
+          notify(`Exported PDF report for ${activePad.code}.`);
+        }}
       />
 
       {/* Non-intrusive toast notification */}
