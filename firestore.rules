@@ -96,6 +96,7 @@ service cloud.firestore {
         && data.actualProgressPct is number && data.actualProgressPct >= 0 && data.actualProgressPct <= 100
         && data.plannedProgressPct is number && data.plannedProgressPct >= 0 && data.plannedProgressPct <= 100
         && data.spi is number && data.spi >= 0 && data.spi <= 10
+        && (!('actualCostUsd' in data) || (data.actualCostUsd is number && data.actualCostUsd >= 0 && data.actualCostUsd <= 500000000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -111,7 +112,7 @@ service cloud.firestore {
           'targetDepth', 'wellCount', 'budgetUsd', 'startDate', 'endDate',
           'reportingDate', 'forecastMethod', 'status', 'notes',
           'activityCount', 'actualProgressPct', 'plannedProgressPct', 'spi',
-          'createdAt', 'updatedAt'
+          'actualCostUsd', 'createdAt', 'updatedAt'
         ]);
     }
 
@@ -184,6 +185,8 @@ service cloud.firestore {
         && data.remark is string && data.remark.size() >= 1 && data.remark.size() <= 1500
         && data.authorUid is string && isValidId(data.authorUid)
         && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 60))
+        && (!('category' in data) || data.category in ['progress', 'weather', 'hse', 'material', 'equipment', 'other'])
+        && (!('lostHours' in data) || (data.lostHours is number && data.lostHours >= 0 && data.lostHours <= 24))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -193,8 +196,83 @@ service cloud.firestore {
           'ownerId', 'wellPadId', 'logDate', 'remark', 'authorUid', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'wellPadId', 'logDate', 'remark', 'authorUid', 'authorName', 'createdAt', 'updatedAt'
+          'ownerId', 'wellPadId', 'logDate', 'remark', 'authorUid', 'authorName',
+          'category', 'lostHours', 'createdAt', 'updatedAt'
         ]);
+    }
+
+    function isValidCostEntry(data, expectedPadId) {
+      return data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.wellPadId is string
+        && data.wellPadId == expectedPadId
+        && isValidId(data.wellPadId)
+        && isIsoDate(data.costDate)
+        && data.amountUsd is number && data.amountUsd >= 0 && data.amountUsd <= 500000000
+        && data.category in ['civil', 'materials', 'equipment', 'labor', 'subcontract', 'other']
+        && (!('note' in data) || (data.note is string && data.note.size() <= 240))
+        && data.authorUid is string && isValidId(data.authorUid)
+        && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 60))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCostEntryCreateKeys(data) {
+      return data.keys().hasAll([
+          'ownerId', 'wellPadId', 'costDate', 'amountUsd', 'category', 'authorUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'wellPadId', 'costDate', 'amountUsd', 'category', 'note',
+          'authorUid', 'authorName', 'createdAt', 'updatedAt'
+        ]);
+    }
+
+    function isValidMilestone(data, expectedPadId) {
+      return data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.wellPadId is string
+        && data.wellPadId == expectedPadId
+        && isValidId(data.wellPadId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && isIsoDate(data.targetDate)
+        && (!('forecastDate' in data) || isIsoDate(data.forecastDate))
+        && (!('actualDate' in data) || isIsoDate(data.actualDate))
+        && data.status in ['pending', 'in_progress', 'completed', 'delayed']
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100
+        && (!('note' in data) || (data.note is string && data.note.size() <= 240))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMilestoneCreateKeys(data) {
+      return data.keys().hasAll([
+          'ownerId', 'wellPadId', 'title', 'targetDate', 'status', 'sortOrder', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'wellPadId', 'title', 'targetDate', 'forecastDate', 'actualDate',
+          'status', 'sortOrder', 'note', 'createdAt', 'updatedAt'
+        ]);
+    }
+
+    function isValidAuditEntry(data, expectedPadId) {
+      return data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.wellPadId is string
+        && data.wellPadId == expectedPadId
+        && isValidId(data.wellPadId)
+        && data.action in [
+          'matrix_saved', 'wbs_added', 'wbs_updated', 'wbs_deleted',
+          'params_updated', 'cost_updated', 'milestone_updated', 'log_updated', 'pad_reopened'
+        ]
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240
+        && data.actorUid is string && isValidId(data.actorUid)
+        && (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 60))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditEntryCreateKeys(data) {
+      return data.keys().hasAll(['ownerId', 'wellPadId', 'action', 'summary', 'actorUid', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'wellPadId', 'action', 'summary', 'actorUid', 'actorName', 'createdAt']);
     }
 
     // ---- Well Pads Collection ----
@@ -226,13 +304,16 @@ service cloud.firestore {
               'name', 'code', 'field', 'contractor', 'rigName', 'targetDepth',
               'wellCount', 'budgetUsd', 'startDate', 'endDate', 'reportingDate',
               'forecastMethod', 'status', 'notes', 'activityCount',
-              'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
+              'actualProgressPct', 'plannedProgressPct', 'spi', 'actualCostUsd', 'updatedAt'
             ])) ||
             (existing().status != 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
               'activityCount', 'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
             ])) ||
             (existing().status != 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
               'forecastMethod', 'reportingDate', 'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
+            ])) ||
+            (existing().status != 'completed' && incoming().diff(existing()).affectedKeys().hasOnly([
+              'actualCostUsd', 'updatedAt'
             ])) ||
             (existing().status == 'completed' && incoming().status == 'active'
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
@@ -243,13 +324,16 @@ service cloud.firestore {
               'name', 'code', 'field', 'contractor', 'rigName', 'targetDepth',
               'wellCount', 'budgetUsd', 'startDate', 'endDate', 'reportingDate',
               'forecastMethod', 'notes', 'activityCount',
-              'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
+              'actualProgressPct', 'plannedProgressPct', 'spi', 'actualCostUsd', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'activityCount', 'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'forecastMethod', 'reportingDate', 'actualProgressPct', 'plannedProgressPct', 'spi', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'actualCostUsd', 'updatedAt'
             ])
           ))
         );
@@ -368,7 +452,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && isOwnerOrEditor(wellPadId)
           && isPadOpen(wellPadId)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['logDate', 'remark', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['logDate', 'remark', 'category', 'lostHours', 'updatedAt']);
 
         allow delete: if isVerifiedUser()
           && isValidId(wellPadId)
@@ -377,6 +461,120 @@ service cloud.firestore {
             (isOwnerOrEditor(wellPadId) && isPadOpen(wellPadId))
             || (isOwnerOfPad(wellPadId) && !existsAfter(/databases/$(database)/documents/wellPads/$(wellPadId)))
           );
+      }
+
+      // ---- Cost Ledger Subcollection (Actual Spend / EV / CPI / EAC) ----
+      match /costs/{costId} {
+        allow get: if isValidId(wellPadId)
+          && isValidId(costId)
+          && exists(/databases/$(database)/documents/wellPads/$(wellPadId));
+
+        allow list: if request.query.limit <= 200
+          && exists(/databases/$(database)/documents/wellPads/$(wellPadId));
+
+        allow create: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(costId)
+          && isValidCostEntryCreateKeys(incoming())
+          && isValidCostEntry(incoming(), wellPadId)
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isOwnerOrEditorAfter(wellPadId)
+          && incoming().ownerId == getAfter(/databases/$(database)/documents/wellPads/$(wellPadId)).data.ownerId
+          && getAfter(/databases/$(database)/documents/wellPads/$(wellPadId)).data.status != 'completed';
+
+        allow update: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(costId)
+          && isValidCostEntry(incoming(), wellPadId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().wellPadId == existing().wellPadId
+          && incoming().authorUid == existing().authorUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isOwnerOrEditor(wellPadId)
+          && isPadOpen(wellPadId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['costDate', 'amountUsd', 'category', 'note', 'updatedAt']);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(costId)
+          && (
+            (isOwnerOrEditor(wellPadId) && isPadOpen(wellPadId))
+            || (isOwnerOfPad(wellPadId) && !existsAfter(/databases/$(database)/documents/wellPads/$(wellPadId)))
+          );
+      }
+
+      // ---- Rig-Readiness Milestones Subcollection ----
+      match /milestones/{milestoneId} {
+        allow get: if isValidId(wellPadId)
+          && isValidId(milestoneId)
+          && exists(/databases/$(database)/documents/wellPads/$(wellPadId));
+
+        allow list: if request.query.limit <= 50
+          && exists(/databases/$(database)/documents/wellPads/$(wellPadId));
+
+        allow create: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(milestoneId)
+          && isValidMilestoneCreateKeys(incoming())
+          && isValidMilestone(incoming(), wellPadId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isOwnerOrEditorAfter(wellPadId)
+          && incoming().ownerId == getAfter(/databases/$(database)/documents/wellPads/$(wellPadId)).data.ownerId
+          && getAfter(/databases/$(database)/documents/wellPads/$(wellPadId)).data.status != 'completed';
+
+        allow update: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(milestoneId)
+          && isValidMilestone(incoming(), wellPadId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().wellPadId == existing().wellPadId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isOwnerOrEditor(wellPadId)
+          && isPadOpen(wellPadId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'targetDate', 'forecastDate', 'actualDate', 'status', 'sortOrder', 'note', 'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(milestoneId)
+          && (
+            (isOwnerOrEditor(wellPadId) && isPadOpen(wellPadId))
+            || (isOwnerOfPad(wellPadId) && !existsAfter(/databases/$(database)/documents/wellPads/$(wellPadId)))
+          );
+      }
+
+      // ---- Immutable Change History / Audit Trail Subcollection ----
+      match /audit/{entryId} {
+        allow get: if isValidId(wellPadId)
+          && isValidId(entryId)
+          && exists(/databases/$(database)/documents/wellPads/$(wellPadId));
+
+        allow list: if request.query.limit <= 100
+          && exists(/databases/$(database)/documents/wellPads/$(wellPadId));
+
+        allow create: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(entryId)
+          && isValidAuditEntryCreateKeys(incoming())
+          && isValidAuditEntry(incoming(), wellPadId)
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && isOwnerOrEditorAfter(wellPadId)
+          && incoming().ownerId == getAfter(/databases/$(database)/documents/wellPads/$(wellPadId)).data.ownerId;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(wellPadId)
+          && isValidId(entryId)
+          && isOwnerOfPad(wellPadId)
+          && !existsAfter(/databases/$(database)/documents/wellPads/$(wellPadId));
       }
     }
   }

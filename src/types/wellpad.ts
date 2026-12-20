@@ -25,6 +25,7 @@ export interface WellPad {
   actualProgressPct: number;
   plannedProgressPct: number;
   spi: number;
+  actualCostUsd?: number;
   isPreview?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -41,6 +42,8 @@ export interface PadEditor {
   createdAt?: unknown;
 }
 
+export type DailyLogCategory = 'progress' | 'weather' | 'hse' | 'material' | 'equipment' | 'other';
+
 export interface DailyLog {
   id: string;
   ownerId: string;
@@ -49,8 +52,72 @@ export interface DailyLog {
   remark: string;
   authorUid: string;
   authorName?: string;
+  category?: DailyLogCategory;
+  lostHours?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export type CostCategory = 'civil' | 'materials' | 'equipment' | 'labor' | 'subcontract' | 'other';
+
+export interface CostEntry {
+  id: string;
+  ownerId: string;
+  wellPadId: string;
+  costDate: string; // YYYY-MM-DD
+  amountUsd: number;
+  category: CostCategory;
+  note?: string;
+  authorUid: string;
+  authorName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type MilestoneStatus = 'pending' | 'in_progress' | 'completed' | 'delayed';
+
+export interface PadMilestone {
+  id: string;
+  ownerId: string;
+  wellPadId: string;
+  title: string;
+  targetDate: string; // YYYY-MM-DD
+  forecastDate?: string; // YYYY-MM-DD
+  actualDate?: string; // YYYY-MM-DD
+  status: MilestoneStatus;
+  sortOrder: number;
+  note?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type AuditAction =
+  | 'matrix_saved'
+  | 'wbs_added'
+  | 'wbs_updated'
+  | 'wbs_deleted'
+  | 'params_updated'
+  | 'cost_updated'
+  | 'milestone_updated'
+  | 'log_updated'
+  | 'pad_reopened';
+
+export interface AuditEntry {
+  id: string;
+  ownerId: string;
+  wellPadId: string;
+  action: AuditAction;
+  summary: string;
+  actorUid: string;
+  actorName?: string;
+  createdAt?: unknown;
+}
+
+export interface AlertThresholds {
+  minSpi: number;
+  minCpi: number;
+  maxSlipDays: number;
+  staleDays: number;
 }
 
 export interface WbsActivity {

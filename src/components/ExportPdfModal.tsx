@@ -9,6 +9,8 @@ interface SinglePadModalProps {
   padCode: string;
   padName: string;
   hasNotes: boolean;
+  hasLogs?: boolean;
+  hasMilestones?: boolean;
   onClose: () => void;
   onExport: (options: SinglePadPdfOptions) => void;
 }
@@ -30,6 +32,9 @@ const SINGLE_SECTIONS: { key: keyof Omit<SinglePadPdfOptions, 'customSubtitle'>;
   { key: 'includeKpis', label: 'Executive KPI Strip', desc: 'Earned, plan, variance, SPI, prognose finish & run rate' },
   { key: 'includeSCurve', label: 'S-Curve & Prognose Chart', desc: 'Vector cumulative baseline, actual & forecast curve' },
   { key: 'includeForecastTable', label: 'Forecast Model Comparison', desc: 'Rolling 14d, SPI-based & linear finish predictions' },
+  { key: 'includeCostEv', label: 'Cost & Earned Value (EV)', desc: 'PV, EV, AC, Cost Variance, CPI & EAC summary strip' },
+  { key: 'includeMilestones', label: 'Rig-Ready Milestones', desc: 'Key gate dates with countdown or slip vs. target' },
+  { key: 'includeDailyLogs', label: 'Daily Log Remarks', desc: 'Dated field remarks with tags, lost hours & authors' },
   { key: 'includeNotes', label: 'Site Notes & Constraints', desc: 'Engineering remarks recorded on this pad' },
   { key: 'includeCategoryTable', label: 'WBS Category Progress Table', desc: 'Weight, planned %, actual %, done % & variance by phase' },
   { key: 'includeDailyBars', label: 'Daily Output vs Plan Chart', desc: 'Trailing 35-day daily progress increment bar chart' },
@@ -56,6 +61,9 @@ export function ExportPdfModal(props: ExportPdfModalProps) {
     includeSCurve: true,
     includeForecastTable: true,
     includeNotes: true,
+    includeDailyLogs: true,
+    includeCostEv: true,
+    includeMilestones: true,
     includeCategoryTable: true,
     includeDailyBars: true,
     includeWatchlist: true,
@@ -98,9 +106,12 @@ export function ExportPdfModal(props: ExportPdfModalProps) {
   if (!open) return null;
 
   if (props.mode === 'pad') {
-    const selectedCount = SINGLE_SECTIONS.filter((s) =>
-      s.key === 'includeNotes' ? padOpts[s.key] && props.hasNotes : padOpts[s.key]
-    ).length;
+    const selectedCount = SINGLE_SECTIONS.filter((s) => {
+      if (s.key === 'includeNotes') return padOpts[s.key] && props.hasNotes;
+      if (s.key === 'includeDailyLogs') return padOpts[s.key] && (props.hasLogs ?? false);
+      if (s.key === 'includeMilestones') return padOpts[s.key] && (props.hasMilestones ?? false);
+      return padOpts[s.key];
+    }).length;
 
     const applyPreset = (preset: 'full' | 'exec' | 'wbs') => {
       if (preset === 'full') {
@@ -111,6 +122,9 @@ export function ExportPdfModal(props: ExportPdfModalProps) {
           includeSCurve: true,
           includeForecastTable: true,
           includeNotes: true,
+          includeDailyLogs: true,
+          includeCostEv: true,
+          includeMilestones: true,
           includeCategoryTable: true,
           includeDailyBars: true,
           includeWatchlist: true,
@@ -124,6 +138,9 @@ export function ExportPdfModal(props: ExportPdfModalProps) {
           includeSCurve: true,
           includeForecastTable: true,
           includeNotes: true,
+          includeDailyLogs: true,
+          includeCostEv: true,
+          includeMilestones: true,
           includeCategoryTable: true,
           includeDailyBars: false,
           includeWatchlist: true,
@@ -137,6 +154,9 @@ export function ExportPdfModal(props: ExportPdfModalProps) {
           includeSCurve: false,
           includeForecastTable: false,
           includeNotes: false,
+          includeDailyLogs: false,
+          includeCostEv: false,
+          includeMilestones: false,
           includeCategoryTable: true,
           includeDailyBars: false,
           includeWatchlist: false,
@@ -205,8 +225,17 @@ export function ExportPdfModal(props: ExportPdfModalProps) {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {SINGLE_SECTIONS.map((s) => {
-                const disabled = s.key === 'includeNotes' && !props.hasNotes;
+                const disabled =
+                  (s.key === 'includeNotes' && !props.hasNotes) ||
+                  (s.key === 'includeDailyLogs' && !(props.hasLogs ?? false)) ||
+                  (s.key === 'includeMilestones' && !(props.hasMilestones ?? false));
                 const checked = !disabled && padOpts[s.key];
+                const disabledHint =
+                  s.key === 'includeNotes'
+                    ? 'No site notes entered for this pad'
+                    : s.key === 'includeDailyLogs'
+                      ? 'No daily log remarks recorded yet'
+                      : 'No milestones added for this pad yet';
                 return (
                   <label
                     key={s.key}
@@ -228,7 +257,7 @@ export function ExportPdfModal(props: ExportPdfModalProps) {
                     <div className="min-w-0">
                       <div className="text-xs font-medium text-slate-900">{s.label}</div>
                       <div className="text-[11px] text-slate-500 leading-snug">
-                        {disabled ? 'No site notes entered for this pad' : s.desc}
+                        {disabled ? disabledHint : s.desc}
                       </div>
                     </div>
                   </label>

@@ -14,10 +14,19 @@ import {
   YAxis,
 } from 'recharts';
 import { ArrowDown, ArrowUp, ArrowUpDown, Download, FileDown } from 'lucide-react';
-import { formatCurrency, formatDisplayDate, formatFullDate, formatShortChartDate, generateDateRange } from '../lib/dates';
+import {
+  diffDays,
+  formatCurrency,
+  formatDisplayDate,
+  formatFullDate,
+  formatShortChartDate,
+  generateDateRange,
+} from '../lib/dates';
+import { computeEarnedValue, formatUsdCompact } from '../lib/earnedValue';
 import { exportPortfolioPdfReport, exportPortfolioToCsv, type PortfolioPadItem } from '../lib/portfolioExport';
 import { getThemePalette, type ThemePalette } from '../lib/themes';
 import { ExportPdfModal } from './ExportPdfModal';
+import { ThresholdAlertsPanel } from './ThresholdAlertsPanel';
 import type { WellPadStatus } from '../types/wellpad';
 
 interface PortfolioViewProps {
@@ -278,6 +287,53 @@ export function PortfolioView({ items, loading, theme, onSelectPad, onNotify }: 
     };
   }, [activeItems, categoryHeatmap]);
 
+  // Portfolio Earned Value (PV / EV / AC / CV / CPI / EAC) roll-up
+  const portfolioEv = useMemo(() => {
+    let bac = 0;
+    let pv = 0;
+    let ev = 0;
+    let ac = 0;
+    let anyCost = false;
+    const perPad = activeItems.map(({ pad, analytics, costs }) => {
+      const s = computeEarnedValue(pad, analytics, costs);
+      bac += s.bacUsd;
+      pv += s.pvUsd;
+      ev += s.evUsd;
+      ac += s.acUsd;
+      if (s.hasCostData) anyCost = true;
+      return {
+        id: pad.id,
+        code: pad.code,
+        pv: Math.round((s.pvUsd / 1_000_000) * 100) / 100,
+        ev: Math.round((s.evUsd / 1_000_000) * 100) / 100,
+        ac: Math.round((s.acUsd / 1_000_000) * 100) / 100,
+        cpi: s.cpi,
+        eac: s.eacUsd,
+      };
+    });
+    const cv = ev - ac;
+    const cpi = ac > 0 ? Math.round((ev / ac) * 100) / 100 : null;
+    const eac = bac > 0 && cpi !== null && cpi > 0.05 ? Math.round(bac / cpi) : bac;
+    return { bac, pv, ev, ac, cv, cpi, eac, anyCost, perPad };
+  }, [activeItems]);
+
+  // Cross-Pad Milestone & Rig-Ready Timeline Matrix
+  const milestoneMatrix = useMemo(() => {
+    const titleSet = new Map<string, number>();
+    activeItems.forEach(({ milestones }) => {
+      (milestones || []).forEach((m) => {
+        const key = m.title.trim();
+        if (!titleSet.has(key) || m.sortOrder < (titleSet.get(key) ?? 99)) {
+          titleSet.set(key, m.sortOrder);
+        }
+      });
+    });
+    const gates = Array.from(titleSet.entries())
+      .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
+      .map(([title]) => title);
+    return { gates };
+  }, [activeItems]);
+
   // Sortable Leaderboard
   const sortedLeaderboard = useMemo(() => {
     const dir = sortDir === 'asc' ? 1 : -1;
@@ -449,6 +505,11 @@ export function PortfolioView({ items, loading, theme, onSelectPad, onNotify }: 
         <div className="px-4 py-2.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900">
           Loading WBS activity matrices for all well pads…
         </div>
+      )}
+
+      {/* Configurable Threshold Alerts Summary */}
+      {items.length > 0 && (
+        <ThresholdAlertsPanel items={filteredItems} onSelectPad={onSelectPad} />
       )}
 
       {/* Portfolio KPI Summary Row */}
@@ -890,6 +951,166 @@ export function PortfolioView({ items, loading, theme, onSelectPad, onNotify }: 
               </div>
             </section>
           </div>
+
+          {/* Portfolio Cost & Earned Value Comparison (PV / EV / AC) */}
+          {portfolioEv.bac > 0 && (
+            <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
+              <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-slate-900">
+                    Portfolio Cost &amp; Earned Value (PV / EV / AC)
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Budget baseline vs. earned value vs. actual spend ($M USD) across compared pads.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-mono tabular-nums">
+                  <span className="text-slate-600">PV <strong className="text-slate-900">{formatUsdCompact(portfolioEv.pv)}</strong></span>
+                  <span className="text-slate-600">EV <strong className="text-slate-900">{formatUsdCompact(portfolioEv.ev)}</strong></span>
+                  <span className="text-slate-600">AC <strong className="text-slate-900">{portfolioEv.anyCost ? formatUsdCompact(portfolioEv.ac) : '—'}</strong></span>
+                  <span className={portfolioEv.cpi === null ? 'text-slate-500' : portfolioEv.cpi >= 1 ? 'text-emerald-700' : portfolioEv.cpi >= 0.9 ? 'text-amber-700' : 'text-red-700'}>
+                    CPI <strong>{portfolioEv.cpi !== null ? portfolioEv.cpi.toFixed(2) : '—'}</strong>
+                  </span>
+                  <span className="text-slate-600">
+                    EAC <strong className="text-slate-900">{formatUsdCompact(portfolioEv.eac)}</strong>
+                  </span>
+                </div>
+              </div>
+              <div className="h-[250px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={portfolioEv.perPad} margin={{ top: 22, right: 12, left: -4, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                    <XAxis
+                      dataKey="code"
+                      tick={{ fontSize: 11, fill: '#475569', fontFamily: 'JetBrains Mono' }}
+                      tickLine={false}
+                      axisLine={{ stroke: '#cbd5e1' }}
+                    />
+                    <YAxis
+                      tick={{ fontSize: 11, fill: '#64748b', fontFamily: 'JetBrains Mono' }}
+                      tickLine={false}
+                      axisLine={false}
+                      tickFormatter={(v) => `$${Number(v ?? 0).toFixed(1)}M`}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        border: '1px solid #1e293b',
+                        borderRadius: '8px',
+                        fontSize: '12px',
+                        color: '#f8fafc',
+                        fontFamily: 'JetBrains Mono',
+                      }}
+                      formatter={(v, name) => [
+                        `$${Number(v ?? 0).toFixed(2)}M`,
+                        name === 'pv' ? 'PV (Planned)' : name === 'ev' ? 'EV (Earned)' : 'AC (Actual)',
+                      ]}
+                    />
+                    <Bar dataKey="pv" fill={palette.planLight} radius={[3, 3, 0, 0]} isAnimationActive={false}>
+                      <LabelList dataKey="pv" position="top" formatter={(v) => `$${Number(v ?? 0).toFixed(1)}`} style={{ fontSize: 9.5, fill: '#475569', fontFamily: 'JetBrains Mono' }} />
+                    </Bar>
+                    <Bar dataKey="ev" fill={palette.actual} radius={[3, 3, 0, 0]} isAnimationActive={false}>
+                      <LabelList dataKey="ev" position="top" formatter={(v) => `$${Number(v ?? 0).toFixed(1)}`} style={{ fontSize: 9.5, fill: '#0f172a', fontWeight: 600, fontFamily: 'JetBrains Mono' }} />
+                    </Bar>
+                    <Bar dataKey="ac" fill="#e11d48" radius={[3, 3, 0, 0]} isAnimationActive={false}>
+                      <LabelList
+                        dataKey="ac"
+                        position="top"
+                        formatter={(v) => (Number(v ?? 0) > 0 ? `$${Number(v ?? 0).toFixed(1)}` : '')}
+                        style={{ fontSize: 9.5, fill: '#be123c', fontWeight: 600, fontFamily: 'JetBrains Mono' }}
+                      />
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 mt-3 pt-3 border-t border-slate-100">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: palette.planLight }} /> Planned Value (PV)
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs inline-block" style={{ backgroundColor: palette.actual }} /> Earned Value (EV)
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs inline-block bg-rose-600" /> Actual Cost (AC)
+                </span>
+              </div>
+            </section>
+          )}
+
+          {/* Cross-Pad Milestone & Rig-Ready Timeline Matrix */}
+          {milestoneMatrix.gates.length > 0 && (
+            <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 sm:px-6 py-4 border-b border-slate-200">
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Portfolio Milestone &amp; Rig-Ready Timeline
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Key gate target/actual dates and days remaining or slip across all compared well pads.
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs tabular-nums">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-left font-medium text-slate-500">
+                      <th className="py-2.5 px-4 sm:px-6 min-w-[180px]">Well Pad</th>
+                      {milestoneMatrix.gates.map((g) => (
+                        <th key={g} className="py-2.5 px-3 text-center whitespace-nowrap text-slate-700 min-w-[116px]">
+                          {g}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {activeItems.map(({ pad, milestones }) => {
+                      const byTitle = new Map((milestones || []).map((m) => [m.title.trim(), m]));
+                      return (
+                        <tr
+                          key={pad.id}
+                          onClick={() => onSelectPad(pad.id)}
+                          className="hover:bg-blue-50/40 cursor-pointer"
+                        >
+                          <td className="py-2.5 px-4 sm:px-6 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                            {pad.code}
+                            <span className="block font-sans text-[11px] font-normal text-slate-500 truncate max-w-[160px]">
+                              {pad.name}
+                            </span>
+                          </td>
+                          {milestoneMatrix.gates.map((g) => {
+                            const m = byTitle.get(g);
+                            if (!m) {
+                              return <td key={g} className="py-2.5 px-3 text-center text-slate-300">—</td>;
+                            }
+                            const dateStr = m.actualDate || m.forecastDate || m.targetDate;
+                            let delta = '';
+                            let tone = 'text-slate-600';
+                            if (m.actualDate) {
+                              const d = diffDays(m.targetDate, m.actualDate);
+                              delta = d === 0 ? 'Done' : d > 0 ? `+${d}d late` : `${d}d early`;
+                              tone = d > 0 ? 'text-red-700' : 'text-emerald-700';
+                            } else if (m.forecastDate) {
+                              const d = diffDays(m.targetDate, m.forecastDate);
+                              delta = d === 0 ? 'On plan' : d > 0 ? `+${d}d slip` : `${d}d ahead`;
+                              tone = d > 0 ? 'text-amber-700' : 'text-emerald-700';
+                            } else {
+                              const rem = diffDays(pad.reportingDate, m.targetDate);
+                              delta = rem < 0 ? `${Math.abs(rem)}d overdue` : `${rem}d left`;
+                              tone = rem < 0 ? 'text-red-700' : 'text-slate-500';
+                            }
+                            return (
+                              <td key={g} className="py-2.5 px-3 text-center whitespace-nowrap">
+                                <div className="font-mono text-slate-900 font-medium">{formatDisplayDate(dateStr)}</div>
+                                <div className={`font-mono text-[10px] font-semibold ${tone}`}>{delta}</div>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
 
           {/* Cross-Pad WBS Category Completion Heatmap */}
           {categoryHeatmap.length > 0 && (

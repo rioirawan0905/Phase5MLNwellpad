@@ -19,25 +19,37 @@ import {
 import { auth, googleProvider } from './lib/firebase';
 import {
   addActivityToPad,
+  addCostEntry,
   addDailyLog,
+  addMilestone,
   addPadEditor,
   checkIsPadEditor,
   createWellPadWithActivities,
   deleteActivityFromPad,
+  deleteCostEntry,
   deleteDailyLog,
+  deleteMilestone,
   deleteWellPadWithActivities,
   listPadActivities,
+  listPadAudit,
+  listPadCosts,
   listPadEditors,
   listPadLogs,
+  listPadMilestones,
   listPublicPadActivities,
   listPublicWellPads,
+  logAuditEvent,
   removePadEditor,
   reopenCompletedPad,
   saveActivityChangesBatch,
+  seedDefaultMilestones,
   updateActivityInPad,
+  updateCostEntry,
   updateDailyLog,
+  updateMilestone,
   updateWellPadParams,
   type CreateWellPadInput,
+  type MilestoneInput,
 } from './lib/firestoreService';
 import { computePadAnalytics } from './lib/forecasting';
 import { buildPreviewPadAndActivities, buildReferenceActivities, distributePlanEvenly, REFERENCE_WELL_PAD_BASE } from './lib/seedData';
@@ -45,6 +57,8 @@ import { exportWellPadPdfReport } from './lib/pdfReport';
 import { OverviewView } from './components/OverviewView';
 import { DailyMatrixView } from './components/DailyMatrixView';
 import type { ActivityMetadataUpdate } from './components/EditActivityModal';
+import type { DailyLogInput } from './components/DailyLogsPanel';
+import type { CostEntryInput } from './components/CostEvPanel';
 import { AnalyticsView } from './components/AnalyticsView';
 import { ParametersView } from './components/ParametersView';
 import { PortfolioView } from './components/PortfolioView';
@@ -58,7 +72,18 @@ import {
   THEMES,
   type ThemeId,
 } from './lib/themes';
-import type { AppView, DailyLog, ForecastMethod, PadEditor, WbsActivity, WellPad } from './types/wellpad';
+import type {
+  AppView,
+  AuditAction,
+  AuditEntry,
+  CostEntry,
+  DailyLog,
+  ForecastMethod,
+  PadEditor,
+  PadMilestone,
+  WbsActivity,
+  WellPad,
+} from './types/wellpad';
 
 const NAV_ITEMS: { id: AppView; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'portfolio', label: 'Portfolio Compare', icon: Layers },
@@ -93,7 +118,13 @@ export default function App() {
   const [loadingActivities, setLoadingActivities] = useState(false);
   const [loadingEditors, setLoadingEditors] = useState(false);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [loadingCosts, setLoadingCosts] = useState(false);
+  const [loadingMilestones, setLoadingMilestones] = useState(false);
+  const [loadingAudit, setLoadingAudit] = useState(false);
   const [logsByPad, setLogsByPad] = useState<Record<string, DailyLog[]>>({});
+  const [costsByPad, setCostsByPad] = useState<Record<string, CostEntry[]>>({});
+  const [milestonesByPad, setMilestonesByPad] = useState<Record<string, PadMilestone[]>>({});
+  const [auditByPad, setAuditByPad] = useState<Record<string, AuditEntry[]>>({});
   const [editorPadIds, setEditorPadIds] = useState<Set<string>>(new Set());
   const [editorsByPad, setEditorsByPad] = useState<Record<string, PadEditor[]>>({});
   const [isSaving, setIsSaving] = useState(false);
@@ -221,13 +252,46 @@ export default function App() {
     };
   }, [activeView, pads, activitiesByPad, notify]);
 
+  // Load milestones across pads when viewing Portfolio Compare (powers cross-pad timeline)
+  useEffect(() => {
+    if (activeView !== 'portfolio') return;
+    const missingMs = pads.filter((p) => !p.isPreview && milestonesByPad[p.id] === undefined);
+    if (missingMs.length === 0) return;
+
+    let cancelled = false;
+    Promise.all(
+      missingMs.map(async (p) => {
+        try {
+          const list = await listPadMilestones(p.id);
+          return [p.id, list] as const;
+        } catch {
+          return [p.id, [] as PadMilestone[]] as const;
+        }
+      })
+    ).then((pairs) => {
+      if (cancelled) return;
+      setMilestonesByPad((prev) => {
+        const next = { ...prev };
+        for (const [id, list] of pairs) next[id] = list;
+        return next;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeView, pads, milestonesByPad]);
+
   const portfolioItems = useMemo(
     () =>
       pads.map((pad) => ({
         pad,
         analytics: computePadAnalytics(pad, activitiesByPad[pad.id] || []),
+        logs: logsByPad[pad.id] || [],
+        costs: costsByPad[pad.id] || [],
+        milestones: milestonesByPad[pad.id] || [],
       })),
-    [pads, activitiesByPad]
+    [pads, activitiesByPad, logsByPad, costsByPad, milestonesByPad]
   );
 
   const activePad = useMemo(
@@ -282,6 +346,68 @@ export default function App() {
       cancelled = true;
     };
   }, [activePad.id, activePad.isPreview, logsByPad, notify]);
+
+  // Load cost ledger, milestones, and audit history for the active cloud pad
+  useEffect(() => {
+    if (activePad.isPreview) return;
+    const padId = activePad.id;
+
+    let cancelled = false;
+
+    if (costsByPad[padId] === undefined) {
+      setLoadingCosts(true);
+      listPadCosts(padId)
+        .then((list) => {
+          if (!cancelled) setCostsByPad((prev) => ({ ...prev, [padId]: list }));
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoadingCosts(false);
+        });
+    }
+
+    if (milestonesByPad[padId] === undefined) {
+      setLoadingMilestones(true);
+      listPadMilestones(padId)
+        .then((list) => {
+          if (!cancelled) setMilestonesByPad((prev) => ({ ...prev, [padId]: list }));
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoadingMilestones(false);
+        });
+    }
+
+    if (auditByPad[padId] === undefined) {
+      setLoadingAudit(true);
+      listPadAudit(padId)
+        .then((list) => {
+          if (!cancelled) setAuditByPad((prev) => ({ ...prev, [padId]: list }));
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoadingAudit(false);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activePad.id, activePad.isPreview, costsByPad, milestonesByPad, auditByPad]);
+
+  const recordAudit = useCallback(
+    async (action: AuditAction, summary: string) => {
+      if (!user || activePad.isPreview) return;
+      const entry = await logAuditEvent(activePad.id, activePad.ownerId, action, summary);
+      if (entry) {
+        setAuditByPad((prev) => ({
+          ...prev,
+          [activePad.id]: [entry, ...(prev[activePad.id] || [])].slice(0, 100),
+        }));
+      }
+    },
+    [user, activePad.id, activePad.isPreview, activePad.ownerId]
+  );
 
   // Check approved-editor access on pads owned by other users
   useEffect(() => {
@@ -542,6 +668,7 @@ export default function App() {
         )
       );
       setDirtyActivityIds(new Set());
+      void recordAudit('matrix_saved', `Updated daily progress for ${modified.length} WBS row${modified.length === 1 ? '' : 's'}`);
       notify(`Saved ${modified.length} updated WBS row${modified.length === 1 ? '' : 's'}.`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to save daily changes.', 'error');
@@ -564,6 +691,7 @@ export default function App() {
       setPads((prev) =>
         prev.map((p) => (p.id === activePad.id ? { ...p, activityCount: activeActivities.length + 1 } : p))
       );
+      void recordAudit('wbs_added', `Added WBS ${created.code} ${created.name} (Wt ${created.weighting}%)`);
       notify(`Added WBS ${created.code} ${created.name}.`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to add WBS activity.', 'error');
@@ -633,6 +761,7 @@ export default function App() {
             : p
         )
       );
+      void recordAudit('wbs_updated', `Edited WBS ${update.code} ${update.name} (Wt ${update.weighting}%)`);
       notify(`Updated WBS ${update.code} ${update.name}.`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to update WBS activity.', 'error');
@@ -659,6 +788,7 @@ export default function App() {
         next.delete(activityId);
         return next;
       });
+      void recordAudit('wbs_deleted', 'Removed a WBS activity row');
       notify('Removed WBS activity.');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to delete WBS activity.', 'error');
@@ -681,6 +811,7 @@ export default function App() {
       };
       await updateWellPadParams(activePad.id, payload);
       setPads((prev) => prev.map((p) => (p.id === activePad.id ? { ...p, ...payload, updatedAt: new Date() } : p)));
+      void recordAudit('params_updated', 'Updated project parameters');
       notify('Project parameters saved.');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to save parameters.', 'error');
@@ -695,6 +826,7 @@ export default function App() {
     try {
       await reopenCompletedPad(activePad.id);
       setPads((prev) => prev.map((p) => (p.id === activePad.id ? { ...p, status: 'active' } : p)));
+      void recordAudit('pad_reopened', 'Reopened completed well pad for editing');
       notify('Well pad reopened for editing.');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to reopen well pad.', 'error');
@@ -750,7 +882,30 @@ export default function App() {
         : await listPadLogs(targetPad.id);
       const logIds = existingLogs.map((l) => l.id);
 
-      await deleteWellPadWithActivities(targetPad.id, activityIds, editorIds, logIds);
+      const existingCosts = costsByPad[targetPad.id]
+        ? costsByPad[targetPad.id]
+        : await listPadCosts(targetPad.id);
+      const costIds = existingCosts.map((c) => c.id);
+
+      const existingMilestones = milestonesByPad[targetPad.id]
+        ? milestonesByPad[targetPad.id]
+        : await listPadMilestones(targetPad.id);
+      const milestoneIds = existingMilestones.map((m) => m.id);
+
+      const existingAudit = auditByPad[targetPad.id]
+        ? auditByPad[targetPad.id]
+        : await listPadAudit(targetPad.id);
+      const auditIds = existingAudit.map((a) => a.id);
+
+      await deleteWellPadWithActivities(
+        targetPad.id,
+        activityIds,
+        editorIds,
+        logIds,
+        costIds,
+        milestoneIds,
+        auditIds
+      );
       const remaining = pads.filter((p) => p.id !== targetPad.id);
       setPads(remaining);
       setActivitiesByPad((prev) => {
@@ -764,6 +919,21 @@ export default function App() {
         return next;
       });
       setLogsByPad((prev) => {
+        const next = { ...prev };
+        delete next[targetPad.id];
+        return next;
+      });
+      setCostsByPad((prev) => {
+        const next = { ...prev };
+        delete next[targetPad.id];
+        return next;
+      });
+      setMilestonesByPad((prev) => {
+        const next = { ...prev };
+        delete next[targetPad.id];
+        return next;
+      });
+      setAuditByPad((prev) => {
         const next = { ...prev };
         delete next[targetPad.id];
         return next;
@@ -806,7 +976,7 @@ export default function App() {
     notify('Removed editor access.');
   };
 
-  const handleAddLog = async (input: { logDate: string; remark: string }) => {
+  const handleAddLog = async (input: DailyLogInput) => {
     if (!isPadEditable) return;
     const created = await addDailyLog(activePad.id, activePad.ownerId, input);
     const localEntry: DailyLog = { ...created, updatedAt: new Date() };
@@ -817,16 +987,26 @@ export default function App() {
       });
       return { ...prev, [activePad.id]: next };
     });
+    void recordAudit('log_updated', `Added daily log for ${input.logDate}${input.category ? ` [${input.category}]` : ''}`);
     notify(`Saved daily log for ${input.logDate}.`);
   };
 
-  const handleUpdateLog = async (logId: string, input: { logDate: string; remark: string }) => {
+  const handleUpdateLog = async (logId: string, input: DailyLogInput) => {
     if (!isPadEditable) return;
     await updateDailyLog(activePad.id, logId, input);
     setLogsByPad((prev) => {
       const next = (prev[activePad.id] || [])
         .map((l) =>
-          l.id === logId ? { ...l, logDate: input.logDate, remark: input.remark, updatedAt: new Date() } : l
+          l.id === logId
+            ? {
+                ...l,
+                logDate: input.logDate,
+                remark: input.remark,
+                category: input.category,
+                lostHours: input.lostHours,
+                updatedAt: new Date(),
+              }
+            : l
         )
         .sort((a, b) => {
           if (a.logDate !== b.logDate) return b.logDate.localeCompare(a.logDate);
@@ -834,6 +1014,7 @@ export default function App() {
         });
       return { ...prev, [activePad.id]: next };
     });
+    void recordAudit('log_updated', `Updated daily log for ${input.logDate}`);
     notify('Updated daily log remark.');
   };
 
@@ -844,7 +1025,110 @@ export default function App() {
       ...prev,
       [activePad.id]: (prev[activePad.id] || []).filter((l) => l.id !== logId),
     }));
+    void recordAudit('log_updated', 'Deleted a daily log remark');
     notify('Deleted daily log remark.');
+  };
+
+  // Cost Ledger handlers (atomic actualCostUsd sync)
+  const handleAddCost = async (input: CostEntryInput) => {
+    if (!isPadEditable) return;
+    const current = costsByPad[activePad.id] || [];
+    const nextTotal = current.reduce((s, c) => s + c.amountUsd, 0) + input.amountUsd;
+    const created = await addCostEntry(activePad.id, activePad.ownerId, input, nextTotal);
+    const localEntry: CostEntry = { ...created, updatedAt: new Date() };
+    setCostsByPad((prev) => ({
+      ...prev,
+      [activePad.id]: [localEntry, ...(prev[activePad.id] || [])].sort((a, b) =>
+        a.costDate !== b.costDate ? b.costDate.localeCompare(a.costDate) : b.id.localeCompare(a.id)
+      ),
+    }));
+    setPads((prev) =>
+      prev.map((p) => (p.id === activePad.id ? { ...p, actualCostUsd: nextTotal, updatedAt: new Date() } : p))
+    );
+    void recordAudit('cost_updated', `Logged $${input.amountUsd.toLocaleString('en-US')} (${input.category}) on ${input.costDate}`);
+    notify('Recorded actual cost entry.');
+  };
+
+  const handleUpdateCost = async (costId: string, input: CostEntryInput) => {
+    if (!isPadEditable) return;
+    const current = costsByPad[activePad.id] || [];
+    const nextList = current
+      .map((c) => (c.id === costId ? { ...c, ...input, updatedAt: new Date() } : c))
+      .sort((a, b) => (a.costDate !== b.costDate ? b.costDate.localeCompare(a.costDate) : b.id.localeCompare(a.id)));
+    const nextTotal = nextList.reduce((s, c) => s + c.amountUsd, 0);
+    await updateCostEntry(activePad.id, costId, input, nextTotal);
+    setCostsByPad((prev) => ({ ...prev, [activePad.id]: nextList }));
+    setPads((prev) =>
+      prev.map((p) => (p.id === activePad.id ? { ...p, actualCostUsd: nextTotal, updatedAt: new Date() } : p))
+    );
+    void recordAudit('cost_updated', `Updated cost entry to $${input.amountUsd.toLocaleString('en-US')}`);
+    notify('Updated cost entry.');
+  };
+
+  const handleDeleteCost = async (costId: string) => {
+    if (!isPadEditable) return;
+    const current = costsByPad[activePad.id] || [];
+    const nextList = current.filter((c) => c.id !== costId);
+    const nextTotal = nextList.reduce((s, c) => s + c.amountUsd, 0);
+    await deleteCostEntry(activePad.id, costId, nextTotal);
+    setCostsByPad((prev) => ({ ...prev, [activePad.id]: nextList }));
+    setPads((prev) =>
+      prev.map((p) => (p.id === activePad.id ? { ...p, actualCostUsd: nextTotal, updatedAt: new Date() } : p))
+    );
+    void recordAudit('cost_updated', 'Deleted a cost ledger entry');
+    notify('Deleted cost entry.');
+  };
+
+  // Milestone handlers
+  const handleAddMilestone = async (input: MilestoneInput) => {
+    if (!isPadEditable) return;
+    const created = await addMilestone(activePad.id, activePad.ownerId, input);
+    const localMs: PadMilestone = { ...created, updatedAt: new Date() };
+    setMilestonesByPad((prev) => ({
+      ...prev,
+      [activePad.id]: [...(prev[activePad.id] || []), localMs].sort(
+        (a, b) => a.sortOrder - b.sortOrder || a.targetDate.localeCompare(b.targetDate)
+      ),
+    }));
+    void recordAudit('milestone_updated', `Added gate "${input.title}" (target ${input.targetDate})`);
+    notify(`Added milestone ${input.title}.`);
+  };
+
+  const handleSeedMilestones = async () => {
+    if (!isPadEditable) return;
+    const seeded = await seedDefaultMilestones(
+      activePad.id,
+      activePad.ownerId,
+      activePad.startDate,
+      activePad.endDate
+    );
+    setMilestonesByPad((prev) => ({ ...prev, [activePad.id]: seeded }));
+    void recordAudit('milestone_updated', 'Loaded 6 standard rig-readiness gates');
+    notify('Loaded standard well pad milestone gates.');
+  };
+
+  const handleUpdateMilestone = async (milestoneId: string, input: MilestoneInput) => {
+    if (!isPadEditable) return;
+    await updateMilestone(activePad.id, milestoneId, input);
+    setMilestonesByPad((prev) => ({
+      ...prev,
+      [activePad.id]: (prev[activePad.id] || [])
+        .map((m) => (m.id === milestoneId ? { ...m, ...input, updatedAt: new Date() } : m))
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.targetDate.localeCompare(b.targetDate)),
+    }));
+    void recordAudit('milestone_updated', `Updated gate "${input.title}" (${input.status})`);
+    notify(`Updated milestone ${input.title}.`);
+  };
+
+  const handleDeleteMilestone = async (milestoneId: string) => {
+    if (!isPadEditable) return;
+    await deleteMilestone(activePad.id, milestoneId);
+    setMilestonesByPad((prev) => ({
+      ...prev,
+      [activePad.id]: (prev[activePad.id] || []).filter((m) => m.id !== milestoneId),
+    }));
+    void recordAudit('milestone_updated', 'Removed a milestone gate');
+    notify('Deleted milestone.');
   };
 
   const handleSelectPad = (padId: string) => {
@@ -1229,11 +1513,24 @@ export default function App() {
               theme={activeTheme}
               logs={logsByPad[activePad.id] || []}
               loadingLogs={loadingLogs}
+              costs={costsByPad[activePad.id] || []}
+              loadingCosts={loadingCosts}
+              milestones={milestonesByPad[activePad.id] || []}
+              loadingMilestones={loadingMilestones}
+              auditEntries={auditByPad[activePad.id] || []}
+              loadingAudit={loadingAudit}
               isEditable={isPadEditable}
               isSignedIn={Boolean(user)}
               onAddLog={handleAddLog}
               onUpdateLog={handleUpdateLog}
               onDeleteLog={handleDeleteLog}
+              onAddCost={handleAddCost}
+              onUpdateCost={handleUpdateCost}
+              onDeleteCost={handleDeleteCost}
+              onAddMilestone={handleAddMilestone}
+              onSeedMilestones={handleSeedMilestones}
+              onUpdateMilestone={handleUpdateMilestone}
+              onDeleteMilestone={handleDeleteMilestone}
               onRequireSignIn={() => void handleSignIn()}
               onChangeForecastMethod={(m) => void handleChangeForecastMethod(m)}
               onNavigateToMatrix={(cat) => {
@@ -1309,9 +1606,15 @@ export default function App() {
         padCode={activePad.code}
         padName={activePad.name}
         hasNotes={Boolean(activePad.notes && activePad.notes.trim())}
+        hasLogs={(logsByPad[activePad.id] || []).length > 0}
+        hasMilestones={(milestonesByPad[activePad.id] || []).length > 0}
         onClose={() => setExportPdfModalOpen(false)}
         onExport={(opts) => {
-          exportWellPadPdfReport(activePad, analytics, opts);
+          exportWellPadPdfReport(activePad, analytics, opts, {
+            logs: logsByPad[activePad.id] || [],
+            costs: costsByPad[activePad.id] || [],
+            milestones: milestonesByPad[activePad.id] || [],
+          });
           notify(`Exported PDF report for ${activePad.code}.`);
         }}
       />

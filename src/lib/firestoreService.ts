@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -13,8 +14,22 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import { sanitizeId } from './dates';
-import type { DailyLog, ForecastMethod, PadEditor, WbsActivity, WellPad, WellPadStatus } from '../types/wellpad';
+import { addDays, diffDays, sanitizeId } from './dates';
+import type {
+  AuditAction,
+  AuditEntry,
+  CostCategory,
+  CostEntry,
+  DailyLog,
+  DailyLogCategory,
+  ForecastMethod,
+  MilestoneStatus,
+  PadEditor,
+  PadMilestone,
+  WbsActivity,
+  WellPad,
+  WellPadStatus,
+} from '../types/wellpad';
 
 function clampStr(val: string | undefined, max: number): string {
   return (val || '').trim().slice(0, max);
@@ -495,7 +510,7 @@ export async function listPadLogs(padId: string): Promise<DailyLog[]> {
 export async function addDailyLog(
   padId: string,
   padOwnerId: string,
-  input: { logDate: string; remark: string }
+  input: { logDate: string; remark: string; category?: DailyLogCategory; lostHours?: number }
 ): Promise<DailyLog> {
   const user = auth.currentUser;
   if (!user) throw new Error('You must be signed in to add daily logs.');
@@ -509,6 +524,8 @@ export async function addDailyLog(
   const logId = `log_${logDate.replace(/-/g, '')}_${Date.now().toString(36)}`;
   const path = `wellPads/${padId}/logs/${logId}`;
   const authorName = clampStr(user.displayName || '', 60);
+  const hasLostHours = typeof input.lostHours === 'number' && Number.isFinite(input.lostHours) && input.lostHours >= 0;
+  const lostHours = hasLostHours ? Math.round(clampNum(input.lostHours, 0, 24, 0) * 10) / 10 : undefined;
 
   const payload: Record<string, unknown> = {
     ownerId: padOwnerId,
@@ -520,6 +537,8 @@ export async function addDailyLog(
     updatedAt: serverTimestamp(),
   };
   if (authorName) payload.authorName = authorName;
+  if (input.category) payload.category = input.category;
+  if (lostHours !== undefined) payload.lostHours = lostHours;
 
   try {
     await setDoc(doc(db, 'wellPads', padId, 'logs', logId), payload);
@@ -535,13 +554,15 @@ export async function addDailyLog(
     remark,
     authorUid: user.uid,
     ...(authorName ? { authorName } : {}),
+    ...(input.category ? { category: input.category } : {}),
+    ...(lostHours !== undefined ? { lostHours } : {}),
   };
 }
 
 export async function updateDailyLog(
   padId: string,
   logId: string,
-  input: { logDate: string; remark: string }
+  input: { logDate: string; remark: string; category?: DailyLogCategory; lostHours?: number }
 ): Promise<void> {
   const remark = clampStr(input.remark, 1500);
   if (!remark) throw new Error('Remark text cannot be empty.');
@@ -549,11 +570,16 @@ export async function updateDailyLog(
     ? input.logDate
     : new Date().toISOString().slice(0, 10);
 
+  const hasLostHours = typeof input.lostHours === 'number' && Number.isFinite(input.lostHours) && input.lostHours >= 0;
+  const lostHours = hasLostHours ? Math.round(clampNum(input.lostHours, 0, 24, 0) * 10) / 10 : undefined;
+
   const path = `wellPads/${padId}/logs/${logId}`;
   try {
     await updateDoc(doc(db, 'wellPads', padId, 'logs', logId), {
       logDate,
       remark,
+      category: input.category ?? deleteField(),
+      lostHours: lostHours !== undefined ? lostHours : deleteField(),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -570,11 +596,374 @@ export async function deleteDailyLog(padId: string, logId: string): Promise<void
   }
 }
 
+// ---- Cost Ledger (Actual Spend / EV / CPI / EAC) ----
+
+export async function listPadCosts(padId: string): Promise<CostEntry[]> {
+  const path = `wellPads/${padId}/costs`;
+  try {
+    const q = query(collection(db, 'wellPads', padId, 'costs'), limit(200));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<CostEntry, 'id'>) }))
+      .sort((a, b) => {
+        if (a.costDate !== b.costDate) return b.costDate.localeCompare(a.costDate);
+        return b.id.localeCompare(a.id);
+      });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export async function addCostEntry(
+  padId: string,
+  padOwnerId: string,
+  input: { costDate: string; amountUsd: number; category: CostCategory; note?: string },
+  nextTotalUsd: number
+): Promise<CostEntry> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('You must be signed in to record actual costs.');
+
+  const costDate = /^\d{4}-\d{2}-\d{2}$/.test(input.costDate)
+    ? input.costDate
+    : new Date().toISOString().slice(0, 10);
+  const amountUsd = Math.round(clampNum(input.amountUsd, 0, 500_000_000, 0) * 100) / 100;
+  const note = clampStr(input.note, 240);
+  const authorName = clampStr(user.displayName || '', 60);
+  const costId = `cost_${costDate.replace(/-/g, '')}_${Date.now().toString(36)}`;
+  const safeTotal = Math.round(clampNum(nextTotalUsd, 0, 500_000_000, 0) * 100) / 100;
+
+  const payload: Record<string, unknown> = {
+    ownerId: padOwnerId,
+    wellPadId: padId,
+    costDate,
+    amountUsd,
+    category: input.category,
+    authorUid: user.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (note) payload.note = note;
+  if (authorName) payload.authorName = authorName;
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'wellPads', padId, 'costs', costId), payload);
+  batch.update(doc(db, 'wellPads', padId), {
+    actualCostUsd: safeTotal,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `wellPads/${padId}/costs/${costId}`);
+  }
+
+  return {
+    id: costId,
+    ownerId: padOwnerId,
+    wellPadId: padId,
+    costDate,
+    amountUsd,
+    category: input.category,
+    ...(note ? { note } : {}),
+    authorUid: user.uid,
+    ...(authorName ? { authorName } : {}),
+  };
+}
+
+export async function updateCostEntry(
+  padId: string,
+  costId: string,
+  input: { costDate: string; amountUsd: number; category: CostCategory; note?: string },
+  nextTotalUsd: number
+): Promise<void> {
+  const costDate = /^\d{4}-\d{2}-\d{2}$/.test(input.costDate)
+    ? input.costDate
+    : new Date().toISOString().slice(0, 10);
+  const amountUsd = Math.round(clampNum(input.amountUsd, 0, 500_000_000, 0) * 100) / 100;
+  const note = clampStr(input.note, 240);
+  const safeTotal = Math.round(clampNum(nextTotalUsd, 0, 500_000_000, 0) * 100) / 100;
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'wellPads', padId, 'costs', costId), {
+    costDate,
+    amountUsd,
+    category: input.category,
+    note: note ? note : deleteField(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'wellPads', padId), {
+    actualCostUsd: safeTotal,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `wellPads/${padId}/costs/${costId}`);
+  }
+}
+
+export async function deleteCostEntry(
+  padId: string,
+  costId: string,
+  nextTotalUsd: number
+): Promise<void> {
+  const safeTotal = Math.round(clampNum(nextTotalUsd, 0, 500_000_000, 0) * 100) / 100;
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'wellPads', padId, 'costs', costId));
+  batch.update(doc(db, 'wellPads', padId), {
+    actualCostUsd: safeTotal,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `wellPads/${padId}/costs/${costId}`);
+  }
+}
+
+// ---- Rig-Readiness Milestones ----
+
+export async function listPadMilestones(padId: string): Promise<PadMilestone[]> {
+  const path = `wellPads/${padId}/milestones`;
+  try {
+    const q = query(collection(db, 'wellPads', padId, 'milestones'), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<PadMilestone, 'id'>) }))
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.targetDate.localeCompare(b.targetDate));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export interface MilestoneInput {
+  title: string;
+  targetDate: string;
+  forecastDate?: string;
+  actualDate?: string;
+  status: MilestoneStatus;
+  sortOrder: number;
+  note?: string;
+}
+
+export async function addMilestone(
+  padId: string,
+  padOwnerId: string,
+  input: MilestoneInput
+): Promise<PadMilestone> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('You must be signed in to add milestones.');
+
+  const title = clampStr(input.title, 80);
+  if (!title) throw new Error('Milestone title cannot be empty.');
+  const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(input.targetDate)
+    ? input.targetDate
+    : new Date().toISOString().slice(0, 10);
+  const forecastDate = input.forecastDate && /^\d{4}-\d{2}-\d{2}$/.test(input.forecastDate) ? input.forecastDate : undefined;
+  const actualDate = input.actualDate && /^\d{4}-\d{2}-\d{2}$/.test(input.actualDate) ? input.actualDate : undefined;
+  const note = clampStr(input.note, 240);
+  const sortOrder = Math.round(clampNum(input.sortOrder, 0, 100, 1));
+  const milestoneId = `ms_${sanitizeId(title)}_${Date.now().toString(36)}`;
+
+  const payload: Record<string, unknown> = {
+    ownerId: padOwnerId,
+    wellPadId: padId,
+    title,
+    targetDate,
+    status: input.status,
+    sortOrder,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (forecastDate) payload.forecastDate = forecastDate;
+  if (actualDate) payload.actualDate = actualDate;
+  if (note) payload.note = note;
+
+  try {
+    await setDoc(doc(db, 'wellPads', padId, 'milestones', milestoneId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `wellPads/${padId}/milestones/${milestoneId}`);
+  }
+
+  return {
+    id: milestoneId,
+    ownerId: padOwnerId,
+    wellPadId: padId,
+    title,
+    targetDate,
+    ...(forecastDate ? { forecastDate } : {}),
+    ...(actualDate ? { actualDate } : {}),
+    status: input.status,
+    sortOrder,
+    ...(note ? { note } : {}),
+  };
+}
+
+export async function seedDefaultMilestones(
+  padId: string,
+  padOwnerId: string,
+  startDate: string,
+  endDate: string
+): Promise<PadMilestone[]> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('You must be signed in to add milestones.');
+
+  const totalDays = Math.max(10, diffDays(startDate, endDate));
+  const gates = [
+    { title: 'Access Road Complete', frac: 0.25, sortOrder: 1 },
+    { title: 'Platform Ready', frac: 0.55, sortOrder: 2 },
+    { title: 'Cellar Complete', frac: 0.72, sortOrder: 3 },
+    { title: 'Conductor Set', frac: 0.85, sortOrder: 4 },
+    { title: 'Rig Move-In', frac: 0.94, sortOrder: 5 },
+    { title: 'Spud Date', frac: 1.0, sortOrder: 6 },
+  ];
+
+  const batch = writeBatch(db);
+  const created: PadMilestone[] = [];
+  const stamp = Date.now().toString(36);
+
+  gates.forEach((g) => {
+    const milestoneId = `ms_gate_${g.sortOrder}_${stamp}`;
+    const targetDate = addDays(startDate, Math.round(totalDays * g.frac));
+    const payload = {
+      ownerId: padOwnerId,
+      wellPadId: padId,
+      title: g.title,
+      targetDate,
+      status: 'pending' as MilestoneStatus,
+      sortOrder: g.sortOrder,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    batch.set(doc(db, 'wellPads', padId, 'milestones', milestoneId), payload);
+    created.push({
+      id: milestoneId,
+      ownerId: padOwnerId,
+      wellPadId: padId,
+      title: g.title,
+      targetDate,
+      status: 'pending',
+      sortOrder: g.sortOrder,
+    });
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `wellPads/${padId}/milestones`);
+  }
+
+  return created;
+}
+
+export async function updateMilestone(
+  padId: string,
+  milestoneId: string,
+  input: MilestoneInput
+): Promise<void> {
+  const title = clampStr(input.title, 80);
+  if (!title) throw new Error('Milestone title cannot be empty.');
+  const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(input.targetDate)
+    ? input.targetDate
+    : new Date().toISOString().slice(0, 10);
+  const forecastDate = input.forecastDate && /^\d{4}-\d{2}-\d{2}$/.test(input.forecastDate) ? input.forecastDate : undefined;
+  const actualDate = input.actualDate && /^\d{4}-\d{2}-\d{2}$/.test(input.actualDate) ? input.actualDate : undefined;
+  const note = clampStr(input.note, 240);
+
+  try {
+    await updateDoc(doc(db, 'wellPads', padId, 'milestones', milestoneId), {
+      title,
+      targetDate,
+      forecastDate: forecastDate ?? deleteField(),
+      actualDate: actualDate ?? deleteField(),
+      status: input.status,
+      sortOrder: Math.round(clampNum(input.sortOrder, 0, 100, 1)),
+      note: note ? note : deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `wellPads/${padId}/milestones/${milestoneId}`);
+  }
+}
+
+export async function deleteMilestone(padId: string, milestoneId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'wellPads', padId, 'milestones', milestoneId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `wellPads/${padId}/milestones/${milestoneId}`);
+  }
+}
+
+// ---- Immutable Change History / Audit Trail ----
+
+export async function listPadAudit(padId: string): Promise<AuditEntry[]> {
+  const path = `wellPads/${padId}/audit`;
+  try {
+    const q = query(collection(db, 'wellPads', padId, 'audit'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<AuditEntry, 'id'>) }))
+      .sort((a, b) => b.id.localeCompare(a.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export async function logAuditEvent(
+  padId: string,
+  padOwnerId: string,
+  action: AuditAction,
+  summary: string
+): Promise<AuditEntry | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  const safeSummary = clampStr(summary, 240);
+  if (!safeSummary) return null;
+  const actorName = clampStr(user.displayName || '', 60);
+  const entryId = `aud_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+  const payload: Record<string, unknown> = {
+    ownerId: padOwnerId,
+    wellPadId: padId,
+    action,
+    summary: safeSummary,
+    actorUid: user.uid,
+    createdAt: serverTimestamp(),
+  };
+  if (actorName) payload.actorName = actorName;
+
+  try {
+    await setDoc(doc(db, 'wellPads', padId, 'audit', entryId), payload);
+    return {
+      id: entryId,
+      ownerId: padOwnerId,
+      wellPadId: padId,
+      action,
+      summary: safeSummary,
+      actorUid: user.uid,
+      ...(actorName ? { actorName } : {}),
+      createdAt: new Date(),
+    };
+  } catch {
+    // Non-blocking: never fail primary save if audit write fails
+    return null;
+  }
+}
+
 export async function deleteWellPadWithActivities(
   padId: string,
   activityIds: string[],
   editorIds: string[] = [],
-  logIds: string[] = []
+  logIds: string[] = [],
+  costIds: string[] = [],
+  milestoneIds: string[] = [],
+  auditIds: string[] = []
 ): Promise<void> {
   const batch = writeBatch(db);
   activityIds.forEach((aid) => {
@@ -585,6 +974,15 @@ export async function deleteWellPadWithActivities(
   });
   logIds.forEach((lid) => {
     batch.delete(doc(db, 'wellPads', padId, 'logs', lid));
+  });
+  costIds.forEach((cid) => {
+    batch.delete(doc(db, 'wellPads', padId, 'costs', cid));
+  });
+  milestoneIds.forEach((mid) => {
+    batch.delete(doc(db, 'wellPads', padId, 'milestones', mid));
+  });
+  auditIds.forEach((audId) => {
+    batch.delete(doc(db, 'wellPads', padId, 'audit', audId));
   });
   batch.delete(doc(db, 'wellPads', padId));
   try {

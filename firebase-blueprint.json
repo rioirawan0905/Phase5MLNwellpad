@@ -101,6 +101,10 @@
           "type": "number",
           "description": "Summary Schedule Performance Index."
         },
+        "actualCostUsd": {
+          "type": "number",
+          "description": "Total logged actual spend to date in USD (cached summary from /costs subcollection)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -326,6 +330,15 @@
           "maxLength": 60,
           "description": "Optional display name of the author (no email PII stored)."
         },
+        "category": {
+          "type": "string",
+          "enum": ["progress", "weather", "hse", "material", "equipment", "other"],
+          "description": "Optional category tag for delay/event rollup."
+        },
+        "lostHours": {
+          "type": "number",
+          "description": "Optional downtime/lost hours recorded for this day (0-24)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -346,6 +359,74 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CostEntry": {
+      "title": "CostEntry",
+      "description": "Dated actual spend entry under a well pad for PV / EV / AC, CPI, and EAC calculations.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "wellPadId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "costDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "amountUsd": { "type": "number", "description": "Actual spend recorded in USD (0-500,000,000)." },
+        "category": {
+          "type": "string",
+          "enum": ["civil", "materials", "equipment", "labor", "subcontract", "other"]
+        },
+        "note": { "type": "string", "maxLength": 240 },
+        "authorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "wellPadId", "costDate", "amountUsd", "category", "authorUid", "createdAt", "updatedAt"]
+    },
+    "PadMilestone": {
+      "title": "PadMilestone",
+      "description": "Key construction & rig-readiness gate date (e.g., Platform Ready, Cellar Complete, Rig Move-In, Spud Date).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "wellPadId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "forecastDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "actualDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "delayed"] },
+        "sortOrder": { "type": "integer" },
+        "note": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "wellPadId", "title", "targetDate", "status", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "AuditEntry": {
+      "title": "AuditEntry",
+      "description": "Immutable append-only change history entry (no email PII stored).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "wellPadId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": {
+          "type": "string",
+          "enum": [
+            "matrix_saved",
+            "wbs_added",
+            "wbs_updated",
+            "wbs_deleted",
+            "params_updated",
+            "cost_updated",
+            "milestone_updated",
+            "log_updated",
+            "pad_reopened"
+          ]
+        },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "wellPadId", "action", "summary", "actorUid", "createdAt"]
     }
   },
   "firestore": {
@@ -364,6 +445,18 @@
     "/wellPads/{wellPadId}/logs/{logId}": {
       "schema": { "$ref": "#/entities/DailyLog" },
       "description": "Publicly readable daily log remarks under each well pad, writable by owner or approved editors while the pad is open."
+    },
+    "/wellPads/{wellPadId}/costs/{costId}": {
+      "schema": { "$ref": "#/entities/CostEntry" },
+      "description": "Publicly readable actual spend entries for Earned Value (AC, CPI, EAC) tracking."
+    },
+    "/wellPads/{wellPadId}/milestones/{milestoneId}": {
+      "schema": { "$ref": "#/entities/PadMilestone" },
+      "description": "Publicly readable rig-readiness milestones under each well pad."
+    },
+    "/wellPads/{wellPadId}/audit/{entryId}": {
+      "schema": { "$ref": "#/entities/AuditEntry" },
+      "description": "Immutable append-only change history showing who edited each pad and when (no email PII)."
     }
   }
 }

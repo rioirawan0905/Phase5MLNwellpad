@@ -17,8 +17,20 @@ import { ArrowRight, Calendar, Clock, Info, TrendingDown, TrendingUp } from 'luc
 import { formatCurrency, formatDisplayDate, formatFullDate, formatLastUpdated, toTimestampMs } from '../lib/dates';
 import { getForecastAssumption } from '../lib/forecasting';
 import { getThemePalette, type ThemePalette } from '../lib/themes';
-import { DailyLogsPanel } from './DailyLogsPanel';
-import type { DailyLog, ForecastMethod, PadAnalytics, WellPad } from '../types/wellpad';
+import { DailyLogsPanel, type DailyLogInput } from './DailyLogsPanel';
+import { CostEvPanel, type CostEntryInput } from './CostEvPanel';
+import { MilestonesPanel } from './MilestonesPanel';
+import { AuditTrailPanel } from './AuditTrailPanel';
+import type { MilestoneInput } from '../lib/firestoreService';
+import type {
+  AuditEntry,
+  CostEntry,
+  DailyLog,
+  ForecastMethod,
+  PadAnalytics,
+  PadMilestone,
+  WellPad,
+} from '../types/wellpad';
 
 interface OverviewViewProps {
   pad: WellPad;
@@ -26,11 +38,24 @@ interface OverviewViewProps {
   theme?: ThemePalette;
   logs?: DailyLog[];
   loadingLogs?: boolean;
+  costs?: CostEntry[];
+  loadingCosts?: boolean;
+  milestones?: PadMilestone[];
+  loadingMilestones?: boolean;
+  auditEntries?: AuditEntry[];
+  loadingAudit?: boolean;
   isEditable?: boolean;
   isSignedIn?: boolean;
-  onAddLog?: (input: { logDate: string; remark: string }) => Promise<void>;
-  onUpdateLog?: (logId: string, input: { logDate: string; remark: string }) => Promise<void>;
+  onAddLog?: (input: DailyLogInput) => Promise<void>;
+  onUpdateLog?: (logId: string, input: DailyLogInput) => Promise<void>;
   onDeleteLog?: (logId: string) => Promise<void>;
+  onAddCost?: (input: CostEntryInput) => Promise<void>;
+  onUpdateCost?: (costId: string, input: CostEntryInput) => Promise<void>;
+  onDeleteCost?: (costId: string) => Promise<void>;
+  onAddMilestone?: (input: MilestoneInput) => Promise<void>;
+  onSeedMilestones?: () => Promise<void>;
+  onUpdateMilestone?: (milestoneId: string, input: MilestoneInput) => Promise<void>;
+  onDeleteMilestone?: (milestoneId: string) => Promise<void>;
   onRequireSignIn?: () => void;
   onChangeForecastMethod: (method: ForecastMethod) => void;
   onNavigateToMatrix: (categoryCode?: string) => void;
@@ -45,11 +70,24 @@ export function OverviewView({
   theme,
   logs = [],
   loadingLogs = false,
+  costs = [],
+  loadingCosts = false,
+  milestones = [],
+  loadingMilestones = false,
+  auditEntries = [],
+  loadingAudit = false,
   isEditable = false,
   isSignedIn = false,
   onAddLog,
   onUpdateLog,
   onDeleteLog,
+  onAddCost,
+  onUpdateCost,
+  onDeleteCost,
+  onAddMilestone,
+  onSeedMilestones,
+  onUpdateMilestone,
+  onDeleteMilestone,
   onRequireSignIn,
   onChangeForecastMethod,
   onNavigateToMatrix,
@@ -119,8 +157,20 @@ export function OverviewView({
       const logMs = toTimestampMs(log.updatedAt);
       if (logMs !== null) candidates.push(logMs);
     }
+    for (const c of costs) {
+      const cMs = toTimestampMs(c.updatedAt);
+      if (cMs !== null) candidates.push(cMs);
+    }
+    for (const m of milestones) {
+      const mMs = toTimestampMs(m.updatedAt);
+      if (mMs !== null) candidates.push(mMs);
+    }
+    for (const a of auditEntries) {
+      const aMs = toTimestampMs(a.createdAt);
+      if (aMs !== null) candidates.push(aMs);
+    }
     return candidates.length > 0 ? Math.max(...candidates) : null;
-  }, [pad.updatedAt, logs]);
+  }, [pad.updatedAt, logs, costs, milestones, auditEntries]);
 
   return (
     <div className="space-y-8">
@@ -593,6 +643,35 @@ export function OverviewView({
         </div>
       </section>
 
+      {/* Cost & Earned Value Tracking (PV / EV / AC, CV, CPI, EAC) */}
+      <CostEvPanel
+        pad={pad}
+        analytics={analytics}
+        theme={palette}
+        costs={costs}
+        loading={loadingCosts}
+        isEditable={isEditable}
+        isSignedIn={isSignedIn}
+        onAddCost={onAddCost || (async () => {})}
+        onUpdateCost={onUpdateCost || (async () => {})}
+        onDeleteCost={onDeleteCost || (async () => {})}
+        onRequireSignIn={onRequireSignIn || (() => {})}
+      />
+
+      {/* Milestone & Rig-Ready Tracker */}
+      <MilestonesPanel
+        pad={pad}
+        milestones={milestones}
+        loading={loadingMilestones}
+        isEditable={isEditable}
+        isSignedIn={isSignedIn}
+        onAddMilestone={onAddMilestone || (async () => {})}
+        onSeedDefaults={onSeedMilestones || (async () => {})}
+        onUpdateMilestone={onUpdateMilestone || (async () => {})}
+        onDeleteMilestone={onDeleteMilestone || (async () => {})}
+        onRequireSignIn={onRequireSignIn || (() => {})}
+      />
+
       {/* Daily Log Remarks */}
       <DailyLogsPanel
         padCode={pad.code}
@@ -848,6 +927,13 @@ export function OverviewView({
           </div>
         )}
       </section>
+
+      {/* Change History / Audit Trail */}
+      <AuditTrailPanel
+        entries={auditEntries}
+        loading={loadingAudit}
+        isPreview={Boolean(pad.isPreview)}
+      />
     </div>
   );
 }

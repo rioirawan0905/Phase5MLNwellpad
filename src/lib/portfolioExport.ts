@@ -2,11 +2,14 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { formatCurrency, formatDisplayDate, formatFullDate } from './dates';
 import { appendSinglePadPages } from './pdfReport';
-import type { PadAnalytics, WellPad } from '../types/wellpad';
+import type { CostEntry, DailyLog, PadAnalytics, PadMilestone, WellPad } from '../types/wellpad';
 
 export interface PortfolioPadItem {
   pad: WellPad;
   analytics: PadAnalytics;
+  logs?: DailyLog[];
+  costs?: CostEntry[];
+  milestones?: PadMilestone[];
 }
 
 function escapeCsvCell(val: string | number): string {
@@ -404,10 +407,10 @@ export function exportPortfolioPdfReport(
     }
   }
 
-  // Append per-pad Overview & S-Curve (and optional WBS diagnostics) pages
+  // Append per-pad Overview & S-Curve (and optional WBS diagnostics, logs, EV & milestones) pages
   if (hasPadPages) {
     let anyPageWritten = hasPortfolioSection;
-    items.forEach(({ pad, analytics }) => {
+    items.forEach(({ pad, analytics, logs, costs, milestones }) => {
       const added = appendSinglePadPages(
         doc,
         pad,
@@ -418,13 +421,17 @@ export function exportPortfolioPdfReport(
           includeSCurve: opts.includePadOverviews,
           includeForecastTable: opts.includePadOverviews,
           includeNotes: opts.includePadOverviews,
+          includeCostEv: opts.includePadOverviews,
+          includeMilestones: opts.includePadOverviews,
+          includeDailyLogs: opts.includePadOverviews,
           includeCategoryTable: opts.includePadWbsDetails,
           includeDailyBars: opts.includePadWbsDetails,
           includeWatchlist: opts.includePadWbsDetails,
           includeActivityRegister: false,
           customSubtitle: opts.customSubtitle,
         },
-        anyPageWritten
+        anyPageWritten,
+        { logs, costs, milestones }
       );
       if (added) anyPageWritten = true;
     });

@@ -1,8 +1,17 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { formatCurrency, formatDisplayDate, formatFullDate, formatShortChartDate } from './dates';
+import {
+  diffDays,
+  formatCurrency,
+  formatDisplayDate,
+  formatFullDate,
+  formatLastUpdated,
+  formatShortChartDate,
+  toTimestampMs,
+} from './dates';
+import { computeEarnedValue, formatUsdCompact } from './earnedValue';
 import { getForecastAssumption } from './forecasting';
-import type { ForecastMethod, PadAnalytics, WellPad } from '../types/wellpad';
+import type { CostEntry, DailyLog, ForecastMethod, PadAnalytics, PadMilestone, WellPad } from '../types/wellpad';
 
 type RGB = [number, number, number];
 
@@ -300,12 +309,21 @@ function drawDailyBarsChart(
   doc.line(plotX, plotY + plotH, plotX + plotW, plotY + plotH);
 }
 
+export interface SinglePadPdfExtras {
+  logs?: DailyLog[];
+  costs?: CostEntry[];
+  milestones?: PadMilestone[];
+}
+
 export interface SinglePadPdfOptions {
   includeParameters?: boolean;
   includeKpis?: boolean;
   includeSCurve?: boolean;
   includeForecastTable?: boolean;
   includeNotes?: boolean;
+  includeDailyLogs?: boolean;
+  includeCostEv?: boolean;
+  includeMilestones?: boolean;
   includeCategoryTable?: boolean;
   includeDailyBars?: boolean;
   includeWatchlist?: boolean;
@@ -318,14 +336,22 @@ export function appendSinglePadPages(
   pad: WellPad,
   analytics: PadAnalytics,
   options: SinglePadPdfOptions = {},
-  startOnNewPage = false
+  startOnNewPage = false,
+  extras: SinglePadPdfExtras = {}
 ): boolean {
+  const logs = extras.logs || [];
+  const costs = extras.costs || [];
+  const milestones = extras.milestones || [];
+
   const opts = {
     includeParameters: options.includeParameters ?? true,
     includeKpis: options.includeKpis ?? true,
     includeSCurve: options.includeSCurve ?? true,
     includeForecastTable: options.includeForecastTable ?? true,
     includeNotes: options.includeNotes ?? true,
+    includeDailyLogs: options.includeDailyLogs ?? true,
+    includeCostEv: options.includeCostEv ?? true,
+    includeMilestones: options.includeMilestones ?? true,
     includeCategoryTable: options.includeCategoryTable ?? true,
     includeDailyBars: options.includeDailyBars ?? true,
     includeWatchlist: options.includeWatchlist ?? true,
@@ -333,16 +359,21 @@ export function appendSinglePadPages(
     customSubtitle: (options.customSubtitle || '').trim(),
   };
 
+  const hasEvSection = opts.includeCostEv && pad.budgetUsd > 0;
+  const hasMilestoneSection = opts.includeMilestones && milestones.length > 0;
+  const hasLogsSection = opts.includeDailyLogs && logs.length > 0;
+
   const hasPage1 =
     opts.includeParameters ||
     opts.includeKpis ||
     opts.includeSCurve ||
     opts.includeForecastTable ||
     (opts.includeNotes && Boolean(pad.notes && pad.notes.trim()));
+  const hasExtraPage = hasEvSection || hasMilestoneSection || hasLogsSection;
   const hasPage2 = opts.includeCategoryTable || opts.includeDailyBars || opts.includeWatchlist;
   const hasPage3 = opts.includeActivityRegister;
 
-  if (!hasPage1 && !hasPage2 && !hasPage3) {
+  if (!hasPage1 && !hasExtraPage && !hasPage2 && !hasPage3) {
     return false;
   }
 
@@ -385,8 +416,14 @@ export function appendSinglePadPages(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(226, 232, 240);
+    const updatedMs = toTimestampMs(pad.updatedAt);
+    const updatedTag = pad.isPreview
+      ? 'Reference matrix'
+      : updatedMs !== null
+        ? formatLastUpdated(updatedMs)
+        : '—';
     doc.text(
-      `Start: ${formatDisplayDate(pad.startDate)}  |  Cut-off: ${formatDisplayDate(pad.reportingDate)}  |  Day ${analytics.elapsedDays} of ${analytics.totalPlannedDays}`,
+      `Start: ${formatDisplayDate(pad.startDate)}  |  Cut-off: ${formatDisplayDate(pad.reportingDate)}  |  Updated: ${updatedTag}`,
       pageW - margin,
       15.2,
       { align: 'right' }
@@ -616,6 +653,148 @@ export function appendSinglePadPages(
         const wrapped = doc.splitTextToSize(pad.notes.trim(), contentW - 36);
         doc.text(wrapped.slice(0, 4), margin + 35, y + 3);
       }
+    }
+
+    needNewPage = true;
+  }
+
+  // ========== OPTIONAL PAGE: COST/EV, MILESTONES & DAILY LOG REMARKS ==========
+  if (hasExtraPage) {
+    let ye = 25;
+    if (needNewPage) {
+      doc.addPage();
+      ye = 16;
+    }
+
+    if (hasEvSection) {
+      const ev = computeEarnedValue(pad, analytics, costs);
+      ye = drawSectionHeader(
+        doc,
+        'Cost & Earned Value Summary (PV / EV / AC)',
+        `Baseline budget (BAC): ${formatCurrency(ev.bacUsd)}  ·  As of cut-off ${formatFullDate(pad.reportingDate)}.`,
+        margin,
+        ye
+      );
+      const evItems = [
+        { label: 'Budget (BAC)', value: formatUsdCompact(ev.bacUsd), color: INK },
+        { label: 'Planned Value (PV)', value: formatUsdCompact(ev.pvUsd), color: BLUE },
+        { label: 'Earned Value (EV)', value: formatUsdCompact(ev.evUsd), color: TEAL },
+        { label: 'Actual Cost (AC)', value: ev.hasCostData ? formatUsdCompact(ev.acUsd) : '—', color: INK },
+        {
+          label: 'Cost Var (CV)',
+          value: ev.hasCostData ? `${ev.cvUsd >= 0 ? '+' : ''}${formatUsdCompact(ev.cvUsd)}` : '—',
+          color: !ev.hasCostData ? MUTED : ev.cvUsd >= 0 ? TEAL : RED,
+        },
+        {
+          label: 'CPI',
+          value: ev.cpi !== null ? ev.cpi.toFixed(2) : '—',
+          color: ev.cpi === null ? MUTED : ev.cpi >= 1 ? TEAL : ev.cpi >= 0.9 ? AMBER : RED,
+        },
+        {
+          label: 'EAC Forecast',
+          value: ev.hasCostData ? formatUsdCompact(ev.eacUsd) : formatUsdCompact(ev.bacUsd),
+          color: !ev.hasCostData ? MUTED : ev.vacUsd >= 0 ? TEAL : RED,
+        },
+      ];
+      const gap = 2.5;
+      const boxW = (contentW - gap * (evItems.length - 1)) / evItems.length;
+      evItems.forEach((item, idx) => {
+        const bx = margin + idx * (boxW + gap);
+        doc.setFillColor(...SURFACE);
+        doc.setDrawColor(...LINE);
+        doc.setLineWidth(0.25);
+        doc.roundedRect(bx, ye, boxW, 13.5, 1.5, 1.5, 'FD');
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.2);
+        doc.setTextColor(...MUTED);
+        doc.text(item.label, bx + 2.5, ye + 4.3);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.setTextColor(...item.color);
+        doc.text(item.value, bx + 2.5, ye + 10.2);
+      });
+      ye += 19;
+    }
+
+    if (hasMilestoneSection) {
+      if (ye + 24 > pageH - 16) {
+        doc.addPage();
+        ye = 16;
+      }
+      ye = drawSectionHeader(
+        doc,
+        'Milestone & Rig-Ready Gates',
+        `${milestones.filter((m) => m.status === 'completed').length} of ${milestones.length} gates completed.`,
+        margin,
+        ye
+      );
+      autoTable(doc, {
+        startY: ye,
+        margin: { left: margin, right: margin, bottom: 16 },
+        head: [['Gate Name', 'Target Date', 'Forecast', 'Actual', 'Status', 'Variance / Countdown']],
+        body: milestones.map((m) => {
+          let delta = '—';
+          if (m.actualDate) {
+            const d = diffDays(m.targetDate, m.actualDate);
+            delta = d === 0 ? 'On target' : d > 0 ? `+${d}d late` : `${d}d early`;
+          } else if (m.forecastDate) {
+            const d = diffDays(m.targetDate, m.forecastDate);
+            delta = d === 0 ? 'On target' : d > 0 ? `+${d}d slip` : `${d}d ahead`;
+          } else if (m.status !== 'completed') {
+            const rem = diffDays(pad.reportingDate, m.targetDate);
+            delta = rem < 0 ? `${Math.abs(rem)}d overdue` : `${rem}d left`;
+          }
+          return [
+            m.title,
+            formatFullDate(m.targetDate),
+            m.forecastDate ? formatFullDate(m.forecastDate) : '—',
+            m.actualDate ? formatFullDate(m.actualDate) : '—',
+            m.status.replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+            delta,
+          ];
+        }),
+        theme: 'grid',
+        styles: { fontSize: 7.2, cellPadding: 2.2, textColor: INK, lineColor: LINE, lineWidth: 0.2 },
+        headStyles: { fillColor: INK, textColor: 255, fontStyle: 'bold' },
+      });
+      ye = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? ye + 28) + 8;
+    }
+
+    if (hasLogsSection) {
+      if (ye + 24 > pageH - 16) {
+        doc.addPage();
+        ye = 16;
+      }
+      const totalLost = logs.reduce((s, l) => s + (typeof l.lostHours === 'number' ? l.lostHours : 0), 0);
+      ye = drawSectionHeader(
+        doc,
+        'Daily Log Remarks',
+        `${logs.length} dated ${logs.length === 1 ? 'entry' : 'entries'}${totalLost > 0 ? `  ·  ${totalLost.toFixed(1)}h total lost time` : ''}.`,
+        margin,
+        ye
+      );
+      autoTable(doc, {
+        startY: ye,
+        margin: { left: margin, right: margin, bottom: 16 },
+        head: [['Date', 'Tag', 'Lost Hrs', 'Author', 'Remark']],
+        body: logs.map((l) => [
+          formatFullDate(l.logDate),
+          l.category ? l.category.toUpperCase() : '—',
+          typeof l.lostHours === 'number' && l.lostHours > 0 ? `${l.lostHours.toFixed(1)}h` : '—',
+          l.authorName || '—',
+          l.remark,
+        ]),
+        theme: 'striped',
+        styles: { fontSize: 7.1, cellPadding: 2.2, textColor: INK, lineColor: LINE, lineWidth: 0.15, overflow: 'linebreak' },
+        headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold' },
+        columnStyles: {
+          0: { cellWidth: 26, font: 'courier' },
+          1: { cellWidth: 22, halign: 'center' },
+          2: { cellWidth: 16, halign: 'right', font: 'courier' },
+          3: { cellWidth: 32, textColor: SLATE },
+          4: { cellWidth: contentW - 96 },
+        },
+      });
     }
 
     needNewPage = true;
@@ -873,7 +1052,8 @@ export function appendSinglePadPages(
 export function exportWellPadPdfReport(
   pad: WellPad,
   analytics: PadAnalytics,
-  options: SinglePadPdfOptions = {}
+  options: SinglePadPdfOptions = {},
+  extras: SinglePadPdfExtras = {}
 ): void {
   const doc = new jsPDF({
     orientation: 'landscape',
@@ -881,15 +1061,21 @@ export function exportWellPadPdfReport(
     format: 'a4',
   });
 
-  const added = appendSinglePadPages(doc, pad, analytics, options, false);
+  const added = appendSinglePadPages(doc, pad, analytics, options, false, extras);
   if (!added) return;
 
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
   const margin = 12;
 
-  // Stamp running header/footer page numbers across every page
+  // Stamp running header/footer page numbers & Last updated timestamp across every page
   const totalPages = doc.getNumberOfPages();
+  const updatedMs = toTimestampMs(pad.updatedAt);
+  const lastUpdatedLabel = pad.isPreview
+    ? 'Reference matrix'
+    : updatedMs !== null
+      ? `Last updated ${formatLastUpdated(updatedMs)}`
+      : null;
   const generatedLabel = `Generated ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
   for (let i = 1; i <= totalPages; i++) {
     doc.setPage(i);
@@ -899,7 +1085,12 @@ export function exportWellPadPdfReport(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.8);
     doc.setTextColor(...MUTED);
-    doc.text(`${pad.code} — ${pad.name}  ·  ${generatedLabel}`, margin, pageH - 6);
+    const leftText = [
+      `${pad.code} — ${pad.name}`,
+      lastUpdatedLabel,
+      generatedLabel,
+    ].filter(Boolean).join('  ·  ');
+    doc.text(leftText, margin, pageH - 6);
     doc.text(`Page ${i} of ${totalPages}`, pageW - margin, pageH - 6, { align: 'right' });
   }
 
